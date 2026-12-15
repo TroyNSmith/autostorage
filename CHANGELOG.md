@@ -15,7 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A minimum perceived on the fly has no assignment yet, so its `graph` is `None`, and changing its order to a saddle point drops its graph identities until it is assigned a graph.
 
 ### Removed
-- `StationaryPointRow(graph=...)` (SQLModel now ignores the keyword, like any unknown one), `stp.graph = ...`, `pending_graph`, `clear_pending_graph()` and `stored_graphs()`.
+- `StationaryPointRow(graph=...)`, `stp.graph = ...`, `pending_graph`, `clear_pending_graph()` and `stored_graphs()`.
 - `stores_graph` on `IdentityAlgorithm`, `IdentityAlgorithmRegistry.register` and `IdentityAlgorithmRow`, and `IdentityKind.graph_preference`. Graphs stored only in `pm_low_t@0` values are not carried over; rebuild the database.
 
 ## [0.0.28] - 2026-12-09
