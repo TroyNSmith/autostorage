@@ -251,15 +251,15 @@ def _link_stage(session: Session, link: StageStationaryLink) -> StageRow | None:
     return None
 
 
-def _link_point(
+def _resolve_point(
     session: Session,
-    link: StageStationaryLink | IdentityStationaryLink | GraphAssignmentRow,
+    obj: StageStationaryLink | IdentityStationaryLink | GraphAssignmentRow,
 ) -> StationaryPointRow | None:
-    """Return the stationary point of `link`, via its relationship or foreign key."""
-    if link.stationary is not None:
-        return link.stationary
-    if link.stationary_id is not None:
-        return session.get(StationaryPointRow, link.stationary_id)
+    """Return the stationary point of `obj`, via its relationship or foreign key."""
+    if obj.stationary is not None:
+        return obj.stationary
+    if obj.stationary_id is not None:
+        return session.get(StationaryPointRow, obj.stationary_id)
     return None
 
 
@@ -312,7 +312,7 @@ def _changed_stages(session: Session) -> list[StageRow]:
     ]
     for obj in session.deleted:
         if isinstance(obj, StageStationaryLink):
-            point = _link_point(session, obj)
+            point = _resolve_point(session, obj)
             if point is None or point not in session.deleted:
                 candidates.append(_link_stage(session, obj))
     stages = {
@@ -383,7 +383,7 @@ def _stage_composition(
     elements: Counter[str] = Counter()
     charge = 0
     for link in _live_stage_links(session, stage):
-        point = _link_point(session, link)
+        point = _resolve_point(session, link)
         geo_row = None if point is None else _resolve_geometry(session, point)
         if geo_row is None:
             return None
@@ -552,7 +552,7 @@ def _new_assignments(session: Session) -> _NewAssignments:
     grouped: _NewAssignments = {}
     for obj in session.new:
         if isinstance(obj, GraphAssignmentRow):
-            point = _link_point(session, obj)
+            point = _resolve_point(session, obj)
             if point is not None:
                 grouped.setdefault(id(point), (point, []))[1].append(obj)
     return grouped
@@ -1184,7 +1184,7 @@ def verify_identity_atom_maps_before_flush(
             continue
         if link not in session.new and not _has_changes(link, "atom_map"):
             continue
-        point = _link_point(session, link)
+        point = _resolve_point(session, link)
         if point is None:
             continue
         geo_row = _resolve_geometry(session, point)
