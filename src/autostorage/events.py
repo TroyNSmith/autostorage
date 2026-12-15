@@ -569,6 +569,8 @@ def _current_assignment(
     return point.current_graph_assignment
 
 
+# Must stay above the listeners that read `is_current` (verify_graph_assignments,
+# add_registry_identities): SQLAlchemy runs them in the order they are registered.
 @event.listens_for(AutostorageSession, "before_flush")
 def set_current_graph_assignments_before_flush(
     session: Session,
