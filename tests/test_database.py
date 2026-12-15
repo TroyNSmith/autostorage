@@ -155,7 +155,6 @@ class TestRegistryTablesPrePopulated:
                 IdentityAlgorithmRow,
                 lambda: IdentityAlgorithmRegistry.algorithms,
                 lambda a: {
-                    "stores_graph": a.stores_graph,
                     "parent_algorithm_name": a.parent and a.parent.name,
                 },
             ),

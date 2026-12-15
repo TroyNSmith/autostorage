@@ -4,6 +4,7 @@ import hashlib
 import json
 import uuid
 from collections.abc import Iterable, Sequence
+from datetime import UTC, datetime
 from typing import Annotated, Any, Self
 
 import numpy as np
@@ -12,10 +13,9 @@ import pint
 import py3Dmol
 from autogeom import Geometry, angle, dihedral, distance, ureg
 from autogeom.types import FloatArray, Len, Shape, Units
-from protomol import AnyGraph, from_json, relabel, reverse
-from sqlalchemy import inspect
+from protomol import AnyGraph
+from sqlalchemy import DateTime
 from sqlalchemy.ext.mutable import MutableDict
-from sqlalchemy.orm.attributes import flag_dirty
 from sqlmodel import (
     JSON,
     CheckConstraint,
@@ -39,6 +39,9 @@ from .types import (
     AxisKind,
     CompressedArrayTypeDecorator,
     CompressedJSONTypeDecorator,
+    GraphCheck,
+    GraphSource,
+    GraphTypeDecorator,
     IdentityKind,
     ModelHashKind,
     Role,
@@ -247,6 +250,14 @@ class IdentityStationaryLink(SQLModel, table=True):
     """Foreign key to the linked `StationaryPointRow`."""
     identity_id: uuid.UUID | None = _link_fk_field("identity.id")
     """Foreign key to the linked `IdentityRow`."""
+    graph_assignment_id: uuid.UUID | None = _fk_field(
+        "graph_assignment.id", nullable=True
+    )
+    """Foreign key to the `GraphAssignmentRow` the identity was computed from.
+
+    `None` for an algorithm that doesn't read the graph (or a graph perceived on the
+    fly).
+    """
     algorithm_cache: dict[str, Any] | None = Field(
         default=None, sa_column=_compressed_json_dict_column()
     )
@@ -268,6 +279,8 @@ class IdentityStationaryLink(SQLModel, table=True):
     """The linked `StationaryPointRow`."""
     identity: "IdentityRow" = Relationship(back_populates="stationary_links")
     """The linked `IdentityRow`."""
+    graph_assignment: "GraphAssignmentRow" = Relationship()
+    """The `GraphAssignmentRow` the identity was computed from, if any."""
 
 
 class ModelHashLink(SQLModel, table=True):
@@ -747,11 +760,9 @@ class StationaryPointRow(SQLModel, table=True):
         stage_links: Link rows to the stages this point belongs to, with counts.
         stages: Stages this point belongs to, each once. Read-only (reflects the
             stored links); write `stage_links`.
-        graph: The protomol graph of the point, index-aligned with its geometry.
-            The pending input if one was set, else the graph read back from the
-            point's preferred `stores_graph` identity link (see `stored_graphs`),
-            else `None`. Computed on each read. Setting it marks the row dirty, so
-            the next flush regenerates the graph identities from it.
+        graph_assignments: The graphs assigned to this point, oldest first.
+        graph: The graph of the current assignment, index-aligned with the geometry,
+            or `None`. Read-only: assign a graph with a `GraphAssignmentRow`.
     """
 
     __tablename__ = "stationary_point"
@@ -774,64 +785,85 @@ class StationaryPointRow(SQLModel, table=True):
     stages: list["StageRow"] = Relationship(
         link_model=StageStationaryLink, sa_relationship_kwargs={"viewonly": True}
     )
+    graph_assignments: list["GraphAssignmentRow"] = Relationship(
+        back_populates="stationary",
+        cascade_delete=True,
+        sa_relationship_kwargs={
+            "order_by": "GraphAssignmentRow.created_at",
+            "foreign_keys": "[GraphAssignmentRow.stationary_id]",
+        },
+    )
 
-    def __init__(self, *, graph: AnyGraph | None = None, **data: object) -> None:
-        """Create a stationary point, with an optional input `graph`."""
-        super().__init__(**data)
-        self.graph = graph
+    @property
+    def current_graph_assignment(self) -> "GraphAssignmentRow | None":
+        """The current assignment (set on flush), or `None`."""
+        return next((a for a in self.graph_assignments if a.is_current), None)
 
     @property
     def graph(self) -> AnyGraph | None:
-        """The pending input graph, else the stored one, else `None`."""
-        pending = self.pending_graph
-        if pending is not None:
-            return pending
-        return next(iter(self.stored_graphs().values()), None)
+        """The graph of the current assignment, or `None`."""
+        current = self.current_graph_assignment
+        return None if current is None else current.graph
 
-    @graph.setter
-    def graph(self, value: AnyGraph | None) -> None:
-        info = inspect(self).info
-        if value is None:
-            info.pop("graph", None)
-            return
-        info["graph"] = value
-        flag_dirty(self)
 
-    @property
-    def pending_graph(self) -> AnyGraph | None:
-        """The graph set since the last flush, which the next flush consumes."""
-        return inspect(self).info.get("graph")
+class GraphAssignmentRow(SQLModel, table=True):
+    """A graph assigned to a stationary point: a record of what was claimed.
 
-    def clear_pending_graph(self) -> None:
-        """Drop the pending input graph (done after a successful flush)."""
-        inspect(self).info.pop("graph", None)
+    The graph is index-aligned with the point's geometry. An assignment is never
+    edited; a correction is a new assignment. Add one like any other row: on flush,
+    a new caller assignment becomes the point's current one, and the point's graph
+    identities are recomputed from it.
 
-    def stored_graphs(self) -> dict[str, AnyGraph]:
-        """The graphs rebuilt from this point's `stores_graph` links, by algorithm.
+    Attributes:
+        id: Primary key.
+        stationary_id: Foreign key to the point the graph is assigned to.
+        graph: The protomol graph, or `None` for a failed perception.
+        source: Where the graph came from.
+        corrects_id: Foreign key to the assignment this one corrects, if any.
+        is_forced: Whether the assignment is never superseded by a correction.
+        is_current: Whether this is the point's current assignment; set on flush.
+        check: The result of checking the graph against the geometry.
+        check_details: The check's findings.
+        protomol_version: The protomol version that perceived the graph, if any.
+        autogeom_version: The autogeom version that perceived the graph, if any.
+        created_at: When the assignment was created (a record only, never a rank).
+        stationary: The point the graph is assigned to.
+        corrects: The assignment this one corrects, if any.
+    """
 
-        Each is the stored canonical graph relabelled by the inverse of the link's
-        `atom_map`, so it is index-aligned with the geometry, and reversed again if
-        the link's `algorithm_cache` says the reaction graph was stored reversed.
-        Ordered by preference: by kind (`IdentityKind.graph_preference`:
-        `low_t_stereoisomer`, then down the ladder), then by algorithm name.
-        """
-        found: list[tuple[int, str, str, list[int], bool]] = []
-        for link in self.identity_links:
-            ident = link.identity
-            alg = None if ident is None else ident.algorithm
-            if alg is None or not alg.stores_graph or link.atom_map is None:
-                continue
-            preference = IdentityKind(alg.kind).graph_preference
-            reversed_ = bool((link.algorithm_cache or {}).get("reversed", False))
-            found.append((preference, alg.name, ident.value, link.atom_map, reversed_))
-        graphs: dict[str, AnyGraph] = {}
-        for _, name, value, atom_map, reversed_ in sorted(found, key=lambda t: t[:2]):
-            inverse = [0] * len(atom_map)  # inverse[geometry index] = canonical index
-            for k, i in enumerate(atom_map):
-                inverse[i] = k
-            gra = relabel(from_json(value), inverse)
-            graphs[name] = reverse(gra) if reversed_ else gra  # ty: ignore[no-matching-overload]
-        return graphs
+    __tablename__ = "graph_assignment"
+    model_config = SQLModelConfig(arbitrary_types_allowed=True)
+
+    id: uuid.UUID | None = Field(default_factory=uuid.uuid4, primary_key=True)
+    stationary_id: uuid.UUID | None = _fk_field("stationary_point.id")
+    graph: AnyGraph | None = Field(
+        default=None, sa_column=Column(GraphTypeDecorator(), nullable=True)
+    )
+    source: GraphSource = GraphSource.CALLER
+    corrects_id: uuid.UUID | None = _fk_field("graph_assignment.id", nullable=True)
+    is_forced: bool = False
+    is_current: bool = False
+    check: GraphCheck = GraphCheck.UNCHECKED
+    check_details: dict[str, Any] = Field(
+        default_factory=dict, sa_column=_json_dict_column()
+    )
+    protomol_version: str | None = None
+    autogeom_version: str | None = None
+    created_at: datetime = Field(
+        default_factory=lambda: datetime.now(UTC),
+        sa_column=Column(DateTime(timezone=True), nullable=False),
+    )
+
+    stationary: "StationaryPointRow" = Relationship(
+        back_populates="graph_assignments",
+        sa_relationship_kwargs={"foreign_keys": "[GraphAssignmentRow.stationary_id]"},
+    )
+    corrects: "GraphAssignmentRow" = Relationship(
+        sa_relationship_kwargs={
+            "foreign_keys": "[GraphAssignmentRow.corrects_id]",
+            "remote_side": "[GraphAssignmentRow.id]",
+        }
+    )
 
 
 # 3. Reaction network rows
@@ -997,8 +1029,6 @@ class IdentityAlgorithmRow(SQLModel, table=True):
         kind: Category of identifier produced (e.g. ``stereoisomer``, ``formula``).
         parent_algorithm_name: Foreign key to the parent algorithm, whose identity
             disambiguates this one's `other_geos`, if any.
-        stores_graph: Whether the algorithm's value is the canonical graph, from
-            which the point's `graph` is rebuilt (see `IdentityAlgorithm`).
     """
 
     __tablename__ = "identity_algorithm"
@@ -1009,7 +1039,6 @@ class IdentityAlgorithmRow(SQLModel, table=True):
     parent_algorithm_name: str | None = _fk_field(
         "identity_algorithm.name", nullable=True, index=False
     )
-    stores_graph: bool = False
 
     parent_algorithm: "IdentityAlgorithmRow" = Relationship(
         sa_relationship_kwargs={

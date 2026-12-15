@@ -81,11 +81,9 @@ class IdentityAlgorithm:
         orders: Stationary point orders the algorithm applies to. `None` if it
             applies to any order.
         uses_graph: Whether `identity_fn` reads `gra`. Such an algorithm is passed
-            the point's graph, perceived from the geometry for a minimum, and is
-            skipped for a saddle point without one.
-        stores_graph: Whether the value is the canonical graph (`protomol.to_json`)
-            and the result's `atom_map` maps it to the geometry, so that the
-            point's graph can be rebuilt from the link. Implies `uses_graph`.
+            the graph of the point's current assignment (perceived from the
+            geometry for a minimum without one), and is skipped for a saddle point
+            without one.
     """
 
     name: str
@@ -94,7 +92,6 @@ class IdentityAlgorithm:
     parent: "IdentityAlgorithm | None" = None
     orders: frozenset[int] | None = None
     uses_graph: bool = False
-    stores_graph: bool = False
 
     def applies_to(self, order: int) -> bool:
         """Check whether algorithm applies to a given order."""
@@ -105,18 +102,11 @@ class IdentityAlgorithm:
 
         Raises:
             TypeError: If `identity_fn` isn't callable.
-            ValueError: If the orders aren't a subset of the parent's orders, or
-                `stores_graph` is set without `uses_graph`.
+            ValueError: If the orders aren't a subset of the parent's orders.
         """
         if not callable(self.identity_fn):
             msg = f"Identity function of {self.name!r} is not callable."
             raise TypeError(msg)
-
-        if self.stores_graph and not self.uses_graph:
-            msg = (
-                f"Identity algorithm {self.name!r} stores a graph, so it must use one."
-            )
-            raise ValueError(msg)
 
         if self.parent is None or self.parent.orders is None:
             return
@@ -147,7 +137,6 @@ class IdentityAlgorithmRegistry:
         parent: IdentityAlgorithm | None = None,
         orders: Iterable[int] | None = None,
         uses_graph: bool = False,
-        stores_graph: bool = False,
     ) -> IdentityAlgorithm:
         """Create and register an identity algorithm.
 
@@ -165,10 +154,6 @@ class IdentityAlgorithmRegistry:
                 applies to any order.
             uses_graph: Whether `identity_fn` reads its `gra` argument. Graphs are
                 only perceived for points that such an algorithm applies to.
-            stores_graph: Whether `identity_fn` returns an `IdentityResult` whose
-                value is the canonical graph's JSON and whose `atom_map` maps it to
-                the geometry. The point's `graph` is read back from such a link.
-                Sets `uses_graph`.
 
         Raises:
             ValueError: If an algorithm named `name` is already registered, or
@@ -184,8 +169,7 @@ class IdentityAlgorithmRegistry:
             identity_fn=identity_fn,
             parent=parent,
             orders=orders,
-            uses_graph=uses_graph or stores_graph,
-            stores_graph=stores_graph,
+            uses_graph=uses_graph,
         )
         cls.algorithms.append(algorithm)
         return algorithm
@@ -299,12 +283,10 @@ def _is_reaction(
 
 def _graph_result(gra: AnyGraph) -> IdentityResult:
     """The canonical JSON of `gra` in its canonical direction, with its atom map."""
-    reverse = False
     if _is_reaction(gra):
-        gra, reverse = protomol.canonical_direction(gra)
+        gra, _ = protomol.canonical_direction(gra)
     canonical, atom_map = protomol.canonical_form(gra)
-    cache = {"reversed": reverse} if _is_reaction(gra) else None
-    return IdentityResult(protomol.to_json(canonical), atom_map=atom_map, cache=cache)
+    return IdentityResult(protomol.to_json(canonical), atom_map=atom_map)
 
 
 def pm_conn_identity_fn(
@@ -315,7 +297,7 @@ def pm_conn_identity_fn(
     """The canonical JSON of the stereo-free graph, with the atom map to the geometry.
 
     A reaction graph is put in its canonical direction (of the stereo-free graph),
-    and `algorithm_cache["reversed"]` says whether it was reversed.
+    so a TS and its reverse share the value.
 
     Raises:
         ValueError: If no graph is given.
@@ -336,10 +318,8 @@ pm_conn = IdentityAlgorithmRegistry.register(
 )
 """Stereo-free canonical graph (kind: isomer; any point with a graph).
 
-It does not store the graph (`stores_graph=False`): the stored graph would be
-stereo-free, and `IdentityKind.graph_preference` ranks `isomer` above `graph`, so it
-would displace `pm_low_t@0`'s stereo graph as the one a point reads and passes to its
-`uses_graph` algorithms. A reaction graph is put in its canonical direction first.
+A reaction graph is put in its canonical direction first, so the value is
+direction-free.
 """
 
 
@@ -355,8 +335,8 @@ def pm_low_t_identity_fn(
     geometry (`protomol.with_parities`), or stays undetermined where the coordinates
     don't decide it. A reaction graph's side slots are all read at the TS geometry
     (pm P97), it is made the TS of its channel (`protomol.transition_state`, pm P74),
-    and it is put in its canonical direction, with `algorithm_cache["reversed"]`
-    saying whether it was reversed. Each enantiomer keeps its own value (pm P99).
+    and it is put in its canonical direction, so a TS and its reverse share the
+    value. Each enantiomer keeps its own value (pm P99).
 
     Raises:
         ValueError: If no graph is given.
@@ -374,15 +354,13 @@ pm_low_t = IdentityAlgorithmRegistry.register(
     name="pm_low_t@0",
     kind=IdentityKind.LOW_T_STEREOISOMER,
     identity_fn=pm_low_t_identity_fn,
-    stores_graph=True,
+    uses_graph=True,
 )
 """Canonical graph under the low-T scheme (kind: low_t_stereoisomer; any point with a
-graph; stores the graph).
+graph).
 
 A species graph gives a species value at any order (a conformational saddle point
 shares its species' bin), and a reaction graph gives the TS's value (pm P97, P98).
-It is the point's stored graph, and the one its `uses_graph` algorithms are passed
-on regeneration (`IdentityKind.graph_preference` ranks `low_t_stereoisomer` first).
 Unlike `rdkit_inchi`, it tells apart configurations that only interconvert at high
 temperature, such as the two invertomers of an amine N.
 """
@@ -421,11 +399,9 @@ amchi_low_t = IdentityAlgorithmRegistry.register(
     identity_fn=amchi_low_t_identity_fn,
     uses_graph=True,
 )
-"""The AMChI under the low-T scheme (kind: low_t_stereoisomer; any point with a graph;
-doesn't store the graph).
+"""The AMChI under the low-T scheme (kind: low_t_stereoisomer; any point with a graph).
 
 Computed by amchi from the bonds of the point's graph, so it agrees with the
 protomol identities on the bonds. A TS's value is direction-free (`/r2`): a TS and
-its reverse share it, and enantiomers don't (`/m`). It does not store the graph
-(`stores_graph=False`), so `pm_low_t@0` stays the point's stored graph.
+its reverse share it, and enantiomers don't (`/m`).
 """

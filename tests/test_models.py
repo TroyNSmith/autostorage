@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import protomol
 import pytest
 from autogeom import ureg
 from pydantic import ValidationError
@@ -30,6 +31,7 @@ from autostorage.models import (
     CalculationTrajectoryLink,
     GeometryRow,
     GeometryTrajectoryLink,
+    GraphAssignmentRow,
     IdentityAlgorithmRow,
     IdentityRow,
     IdentityStationaryLink,
@@ -923,8 +925,9 @@ class TestLinkModels:
     ) -> None:
         """Deleting a geometry, calculation, or model deletes the data that needs it.
 
-        Properties, stationary points (with their identity and stage links), and
-        validations go; geometries, stages, steps, and identities are kept.
+        Properties, stationary points (with their identity and stage links and
+        graph assignments), and validations go; geometries, stages, steps, and
+        identities are kept.
         """
         with database.session() as session:
             geo = GeometryRow(symbols=["H", "H"], coordinates=[[0, 0, 0], [0, 0, 0.74]])
@@ -946,7 +949,9 @@ class TestLinkModels:
                 property_kind_name=energy_property_kind.name,
                 value=-1.0,
             )
-            session.add_all([point, step, energy])
+            gra = protomol.StereoMolGraph(symbols=["H", "H"], bonds=[(0, 1)])
+            assignment = GraphAssignmentRow(stationary=point, graph=gra)
+            session.add_all([point, step, energy, assignment])
             session.commit()
             assert session.exec(select(IdentityStationaryLink)).all()
 
@@ -963,6 +968,7 @@ class TestLinkModels:
                 StationaryPointRow,
                 IdentityStationaryLink,
                 StageStationaryLink,
+                GraphAssignmentRow,
             ]
             calculation_data = [*point_data, ValidationRow, StepValidationLink]
             gone, kept = {

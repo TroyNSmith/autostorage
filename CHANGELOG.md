@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+### Added
+- **Assigned graphs** (ADR 0001): a point's graph is a `GraphAssignmentRow` (table `graph_assignment`), added to the session like any other row: `session.add(GraphAssignmentRow(stationary=stp, graph=rxn))`. It stores the protomol graph (as JSON, `types.GraphTypeDecorator`) with its `source` (`GraphSource`), the assignment it `corrects`, `is_forced`, `is_current`, its `check` result (`GraphCheck`) and `check_details`, the perceiving `protomol_version` and `autogeom_version`, and `created_at`. Only caller assignments exist so far; the other columns keep their defaults. On flush, a point's last-added caller assignment becomes current, and `StationaryPointRow.graph_assignments` lists them, oldest first.
+- `IdentityStationaryLink.graph_assignment_id` (and `graph_assignment`): the assignment a graph identity was computed from (`None` for the other identities, and for a minimum's graph perceived on the fly).
+
+### Changed
+- `StationaryPointRow.graph` is read-only: the current assignment's graph, or `None`. A new current assignment reruns only the point's `uses_graph` identities; a geometry or order change recomputes all of them from the current assignment.
+- A graph whose symbols aren't its point geometry's, in order, raises a `ValueError` on flush, for a new assignment or the current one of a point whose geometry or order changed. A reaction graph raises only on a point of order 0 (it was any order but 1).
+- `pm_low_t@0` and `pm_conn@0` return no `algorithm_cache` (the `reversed` entry is gone); their values are unchanged.
+- A minimum perceived on the fly has no assignment yet, so its `graph` is `None`, and changing its order to a saddle point drops its graph identities until it is assigned a graph.
+
+### Removed
+- `StationaryPointRow(graph=...)` (SQLModel now ignores the keyword, like any unknown one), `stp.graph = ...`, `pending_graph`, `clear_pending_graph()` and `stored_graphs()`.
+- `stores_graph` on `IdentityAlgorithm`, `IdentityAlgorithmRegistry.register` and `IdentityAlgorithmRow`, and `IdentityKind.graph_preference`. Graphs stored only in `pm_low_t@0` values are not carried over; rebuild the database.
 
 ## [0.0.28] - 2026-12-09
 ### Changed
