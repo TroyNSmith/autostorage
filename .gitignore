@@ -43,5 +43,6 @@ _great_docs_build/
 .scratch/
 
 # Local build outputs and lockfiles
-docs/
+/docs/*
+!/docs/adr/
 uv.lock
