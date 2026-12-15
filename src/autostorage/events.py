@@ -15,13 +15,18 @@ import pint
 from amchi import AmchiError
 from autogeom import GeometryConversionError, ureg
 from autogeom.vib import PESPoint, stationary_point_order, vibrational_analysis
-from protomol import AnyGraph, ReactionGraph, StereoReactionGraph, from_geometry
+from protomol import AnyGraph, from_geometry
 from sqlalchemy import event, inspect
 from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Mapper, UOWTransaction, aliased
 from sqlmodel import Session, col, select
 
-from .identity import IdentityAlgorithm, IdentityAlgorithmRegistry, IdentityResult
+from .identity import (
+    IdentityAlgorithm,
+    IdentityAlgorithmRegistry,
+    IdentityResult,
+    _is_reaction,
+)
 from .model_hash import ModelHashAlgorithm, ModelHashAlgorithmRegistry
 from .models import (
     GeometryRow,
@@ -538,25 +543,28 @@ def verify_valid_stationary_has_hessian(
             raise ValueError(msg)
 
 
-def _new_assignments(
-    session: Session,
-) -> list[tuple[StationaryPointRow, GraphAssignmentRow]]:
-    """Return the new graph assignments with their points, in the order added."""
-    pairs = []
+type _NewAssignments = dict[int, tuple[StationaryPointRow, list[GraphAssignmentRow]]]
+"""The new graph assignments of each point, by `id(point)`, in the order added."""
+
+
+def _new_assignments(session: Session) -> _NewAssignments:
+    """Return the new graph assignments in `session`, grouped by point."""
+    grouped: _NewAssignments = {}
     for obj in session.new:
         if isinstance(obj, GraphAssignmentRow):
             point = _link_point(session, obj)
             if point is not None:
-                pairs.append((point, obj))
-    return pairs
+                grouped.setdefault(id(point), (point, []))[1].append(obj)
+    return grouped
 
 
 def _current_assignment(
-    session: Session, point: StationaryPointRow
+    point: StationaryPointRow, new: _NewAssignments
 ) -> GraphAssignmentRow | None:
-    """Return the current assignment of `point`, including a new one in `session`."""
-    for other, assignment in _new_assignments(session):
-        if other is point and assignment.is_current:
+    """Return the current assignment of `point`, including a new one."""
+    _, pending = new.get(id(point), (point, []))
+    for assignment in pending:
+        if assignment.is_current:
             return assignment
     return point.current_graph_assignment
 
@@ -571,21 +579,13 @@ def set_current_graph_assignments_before_flush(
 
     The newest is the last added to the session, not the latest timestamp.
     """
-    newest: dict[int, tuple[StationaryPointRow, GraphAssignmentRow]] = {}
-    for point, assignment in _new_assignments(session):
-        if assignment.source == GraphSource.CALLER:
-            newest[id(point)] = (point, assignment)
-    for point, current in newest.values():
-        for other, assignment in _new_assignments(session):
-            if other is point:
-                assignment.is_current = assignment is current
-        for assignment in point.graph_assignments:
+    for point, pending in _new_assignments(session).values():
+        callers = [a for a in pending if a.source == GraphSource.CALLER]
+        if not callers:
+            continue
+        current = callers[-1]
+        for assignment in (*pending, *point.graph_assignments):
             assignment.is_current = assignment is current
-
-
-def _is_reaction_graph(gra: AnyGraph | None) -> bool:
-    """Whether `gra` is a reaction graph."""
-    return isinstance(gra, ReactionGraph | StereoReactionGraph)
 
 
 def _verify_assignment(
@@ -607,7 +607,7 @@ def _verify_assignment(
             f"{list(gra.symbols)}, but its geometry has {list(geo_row.symbols)}."
         )
         raise ValueError(msg)
-    if point.order == 0 and _is_reaction_graph(gra):
+    if point.order == 0 and _is_reaction(gra):
         msg = (
             f"StationaryPointRow {point.id} has order 0, but its assigned graph is a "
             "reaction graph."
@@ -627,11 +627,13 @@ def verify_graph_assignments_before_flush(
         ValueError: If an assigned graph's symbols aren't the geometry's, in
             order, or a minimum is assigned a reaction graph.
     """
-    for point, assignment in _new_assignments(session):
-        _verify_assignment(session, point, assignment)
+    new = _new_assignments(session)
+    for point, pending in new.values():
+        for assignment in pending:
+            _verify_assignment(session, point, assignment)
     for point in session.dirty:
         if isinstance(point, StationaryPointRow) and _identity_inputs_changed(point):
-            current = _current_assignment(session, point)
+            current = _current_assignment(point, new)
             if current is not None:
                 _verify_assignment(session, point, current)
 
@@ -859,6 +861,7 @@ class _IdentityFlushContext:
     """
 
     session: Session
+    new_assignments: _NewAssignments = field(default_factory=dict)
     algorithms: list[IdentityAlgorithm] = field(
         default_factory=lambda: list(_ordered_algorithms())
     )
@@ -993,7 +996,7 @@ def _graph_getter(
     def _get() -> tuple[AnyGraph | None, GraphAssignmentRow | None]:
         if cached:
             return cached[0]
-        current = _current_assignment(ctx.session, obj)
+        current = _current_assignment(obj, ctx.new_assignments)
         if current is not None:
             cached.append((current.graph, current))
         elif obj.order != 0:
@@ -1114,15 +1117,6 @@ def _identity_inputs_changed(obj: StationaryPointRow) -> bool:
     )
 
 
-def _newly_assigned_points(session: Session) -> list[StationaryPointRow]:
-    """Return the points whose current assignment is new in this flush."""
-    points: list[StationaryPointRow] = []
-    for point, assignment in _new_assignments(session):
-        if assignment.is_current and point not in points:
-            points.append(point)
-    return points
-
-
 @event.listens_for(AutostorageSession, "before_flush")
 def add_registry_identities_before_flush(
     session: Session,
@@ -1140,15 +1134,16 @@ def add_registry_identities_before_flush(
     new = [obj for obj in session.new if isinstance(obj, StationaryPointRow)]
     dirty = [obj for obj in session.dirty if isinstance(obj, StationaryPointRow)]
     changed = [obj for obj in dirty if _identity_inputs_changed(obj)]
+    new_assignments = _new_assignments(session)
     regraphed = [
         point
-        for point in _newly_assigned_points(session)
-        if point not in new and point not in changed
+        for point, pending in new_assignments.values()
+        if any(a.is_current for a in pending) and point not in new + changed
     ]
     if not new and not changed and not regraphed:
         return
 
-    ctx = _IdentityFlushContext(session=session)
+    ctx = _IdentityFlushContext(session=session, new_assignments=new_assignments)
     graph_names = {a.name for a in ctx.algorithms if a.uses_graph}
     for obj in changed:
         obj.identity_links.clear()

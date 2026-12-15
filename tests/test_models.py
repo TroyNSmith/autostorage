@@ -50,7 +50,7 @@ from autostorage.models import (
     ValidationRow,
     identity_value_hash,
 )
-from autostorage.types import AxisKind, ModelHashKind, Role
+from autostorage.types import AxisKind, GraphSource, ModelHashKind, Role
 
 
 @pytest.fixture
@@ -594,6 +594,29 @@ class TestStationaryPointRow:
             assert stp.calculation_id == calculation.id
 
             assert len(stp.identity_links) >= 1  # Auto-populated
+
+
+class TestGraphAssignmentRow:
+    """Tests for GraphAssignmentRow model."""
+
+    def test_one_current_assignment_per_point(
+        self, database: Database, calculation: CalculationRow, water: GeometryRow
+    ) -> None:
+        """A point can't have two current assignments."""
+        gra = protomol.StereoMolGraph(symbols=["O", "H", "H"], bonds=[(0, 1), (0, 2)])
+        with database.session() as session:
+            stp = StationaryPointRow(geometry=water, calculation=calculation)
+            session.add_all(
+                GraphAssignmentRow(
+                    stationary=stp,
+                    graph=gra,
+                    source=GraphSource.PERCEIVED,
+                    is_current=True,
+                )
+                for _ in range(2)
+            )
+            with pytest.raises(IntegrityError, match="UNIQUE"):
+                session.commit()
 
 
 class TestStageRow:

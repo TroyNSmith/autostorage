@@ -832,6 +832,16 @@ class GraphAssignmentRow(SQLModel, table=True):
     """
 
     __tablename__ = "graph_assignment"
+    __table_args__ = (
+        # At most one current assignment per point
+        Index(
+            "uq_graph_assignment_current",
+            "stationary_id",
+            unique=True,
+            sqlite_where=text("is_current"),
+            postgresql_where=text("is_current"),
+        ),
+    )
     model_config = SQLModelConfig(arbitrary_types_allowed=True)
 
     id: uuid.UUID | None = Field(default_factory=uuid.uuid4, primary_key=True)
