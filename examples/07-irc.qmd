@@ -129,6 +129,18 @@ minima = [
 ]
 ```
 
+The IRC shows which reaction the saddle point belongs to, so assign it the reaction graph between the two minima.
+Their atoms are in the same order, since both come from the IRC.
+
+```{python}
+import protomol
+
+from autostorage import GraphAssignmentRow
+
+reaction = protomol.reaction_graph(*(protomol.from_geometry(point.geometry) for point in minima))
+session.add(GraphAssignmentRow(stationary=saddle, graph=reaction))
+```
+
 A step connects two stages through a transition state stage.
 Each stage here has one stationary point. A stage for two separate reactants would have two.
 
@@ -181,6 +193,9 @@ with db.session() as new_session:
     points = [stage.stationaries[0] for stage in (stored.stage1, stored.stage_ts, stored.stage2)]
     assert all(point.is_validated for point in points)
     assert points[1].order == 1
+    assert points[1].graph == reaction
+    # The hydrogen (atom 2) moves between carbon (0) and nitrogen (1)
+    assert {*reaction.breaking, *reaction.forming} == {(0, 2), (1, 2)}
 
     # The IRC connects HCN and HNC, and falls from the saddle point to a minimum on each side
     inchis = {

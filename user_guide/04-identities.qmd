@@ -161,6 +161,9 @@ stp = StationaryPointRow(geometry=geo, order=0)
 session.add(GraphAssignmentRow(stationary=stp, graph=gra))
 ```
 
+For a saddle point, `protomol.reaction_graph` builds the graph from those of the reactant and the product.
+See the example "Logging a Saddle Point Optimization".
+
 Graph algorithms (those with `uses_graph=True`) are passed the graph; the others are passed `None`.
 Without a graph:
 
