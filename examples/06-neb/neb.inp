@@ -1,0 +1,23 @@
+!hf
+!def2-svp
+!neb-ci
+%maxcore 715
+%pal
+    nprocs 4
+end
+
+%neb
+    nimages 8
+    neb_end_xyzfile "end.xyz"
+end
+
+%output
+    jsonpropfile True
+    jsongbwfile True
+end
+
+* xyz 0 1
+C            -0.0000000005545000             0.0000000005545000             0.0059192556347900
+N             0.0000000002780900            -0.0000000002781000             1.1370684835128400
+H             0.0000000002764100            -0.0000000002764100            -1.0629877391476199
+*
