@@ -1,0 +1,124 @@
+---
+title: "Logging an Optimization and a Hessian"
+guide-section: "Examples"
+---
+
+An optimization and a frequency job at the same level of theory share one `ModelRow`.
+
+```{python}
+from pathlib import Path
+
+from opi.core import Calculator
+
+from autostorage import Database, GeometryRow
+from autostorage.opi import output, structure
+
+cwd = Path(__file__).parent
+
+db = Database(cwd / "opt-freq.db")
+session = db.session()
+
+geo = GeometryRow.from_xyz_file(cwd / "h2o.xyz", charge=0, spin=0)
+
+
+def run(geometry, task):
+    """Run an ORCA job on a geometry, and return its parsed output."""
+    out_dir = cwd / "02-opt-freq" / task
+    out_dir.mkdir(parents=True, exist_ok=True)
+    calc = Calculator(basename=task, working_dir=out_dir)
+    calc.structure = structure.from_geometry(geometry)
+    calc.input.add_simple_keywords("hf", "sto-3g", "tightscf", task)
+    calc.write_and_run()
+    out = calc.get_output()
+    out.parse()
+    return out
+```
+
+Optimize the geometry.
+The calculation links the starting geometry as its input and the final one as its output.
+
+```{python}
+opt_out = run(geo, "opt")
+opt = output.calculation(session, opt_out, geometry=geo, calc_type="optimization")
+(opt_geo,) = [link.geometry for link in opt.geometry_links if link.role == "output"]
+```
+
+Compute the Hessian of the optimized geometry.
+Passing `opt_geo` attaches it to the row from the optimization.
+
+```{python}
+freq = output.calculation(
+    session, run(opt_geo, "freq"), geometry=opt_geo, calc_type="hessian"
+)
+```
+
+Whether the optimized geometry is a minimum is for you to say, so add the stationary point yourself.
+Its Hessian confirms it when the session is flushed.
+
+```{python}
+from autostorage import StationaryPointRow
+
+session.add(StationaryPointRow(geometry=opt_geo, calculation=opt, order=0))
+session.commit()
+```
+
+Converting a job that is already stored returns its calculation, and adds nothing.
+
+```{python}
+again = output.calculation(session, opt_out, geometry=geo, calc_type="optimization")
+assert again is opt
+assert not session.new
+```
+
+```{python}
+import numpy as np
+from autogeom import angle, distance
+
+from autostorage import CalculationRow
+
+
+def properties(geometry, calc):
+    """Values that a calculation stored for a geometry, by kind."""
+    return {
+        prop.property_kind_name: prop.value
+        for prop in calc.properties
+        if prop.geometry is geometry
+    }
+
+
+with db.session() as new_session:
+    stored_opt = new_session.get(CalculationRow, opt.id)
+    stored_freq = new_session.get(CalculationRow, freq.id)
+    geometries = {link.role.value: link.geometry for link in stored_opt.geometry_links}
+    start, final = geometries["input"], geometries["output"]
+
+    # The task is not part of the model, but the SCF convergence is
+    assert stored_opt.model is stored_freq.model
+    assert stored_opt.model.keywords == {"simple": ["tightscf"]}
+
+    # ORCA computes no gradient at the final geometry of an optimization
+    assert properties(start, stored_opt).keys() == {"energy", "gradient"}
+    assert properties(final, stored_opt).keys() == {"energy"}
+    assert np.array_equal(start.coordinates, geo.coordinates)
+
+    # The HF/STO-3G minimum of water from the literature (Hehre, Radom, Schleyer and
+    # Pople, "Ab Initio Molecular Orbital Theory", 1986)
+    energy_tolerance = 1e-5  # Hartree; the digits of the reference value
+    distance_tolerance = 2e-3  # Angstrom; the digits, and the optimizer's convergence
+    angle_tolerance = 0.2  # degrees; the same
+    energy = properties(final, stored_opt)["energy"]
+    assert np.isclose(energy, -74.96590, rtol=0, atol=energy_tolerance)
+    assert np.isclose(distance(final, [0, 1]), 0.989, rtol=0, atol=distance_tolerance)
+    assert np.isclose(angle(final, [1, 0, 2], degrees=True), 100.0, rtol=0, atol=angle_tolerance)
+
+    # The Hessian belongs to the same geometry row, and shows a minimum
+    (link,) = stored_freq.geometry_links
+    assert link.geometry is final
+    hessian = properties(final, stored_freq)["hessian"]
+    symmetry_tolerance = 1e-4  # Hartree / Bohr^2; numerical noise
+    assert np.allclose(hessian, hessian.T, atol=symmetry_tolerance)
+    (point,) = final.stationary_points
+    assert point.is_validated
+
+session.close()
+```

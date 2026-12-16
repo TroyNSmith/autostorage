@@ -73,7 +73,8 @@ Modules are layered, and a module may only import from the layers below it.
 `pixi run imports` enforces this with the contract in `pyproject.toml`:
 
 ```
-autostorage.database                    (highest)
+autostorage.opi                         (highest; optional, needs the `opi` extra)
+autostorage.database
 autostorage.events
 autostorage.query
 autostorage.property | autostorage.identity | autostorage.model_hash
