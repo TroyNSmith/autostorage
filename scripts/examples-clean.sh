@@ -8,4 +8,5 @@ cd "$(dirname "$0")/.."
 git clean -fdXq -- examples/*/
 find examples/*/ -type f -name '*.out' -exec sed -i -E \
   -e 's|(\* Host name: +).*|\1<removed>|' \
-  -e 's|(\* Working dir\.: +).*|\1<removed>|' {} +
+  -e 's|(\* Working dir\.: +).*|\1<removed>|' \
+  -e 's#/(home|Users)/[^[:space:]]*/#<removed>/#g' {} +

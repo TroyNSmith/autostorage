@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - `structure.from_geometry` converts a geometry to an OPI structure, and `structure.geometry` converts one back, reusing an equal geometry row.
 - **More queries in `autostorage.query`**: `stationary_points`, `calculations`, `property_values`, `steps` and `identities` build statements with optional filters, such as an identity or a level of theory (equal `exact_hash`). Geometries and models can be looked up without storing them. See the new "Queries" page of the user guide.
 - `GeometryRow.get_or_create` and `ModelRow.get_or_create` return an equal row that is pending or stored, or add a new one, as `StageRow.get_or_create` does. `GeometryRow.find` only looks.
+- **New examples**: a conformer search (GOAT), a saddle point optimization, a reaction path (NEB), a reaction step with its IRC, a custom identity algorithm and a custom property kind.
 - The examples run without ORCA, from output files in the repository, and CI tests them. They set the cores and memory of their ORCA jobs.
 
 ### Removed
