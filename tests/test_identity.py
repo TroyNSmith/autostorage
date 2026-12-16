@@ -183,42 +183,15 @@ class TestIdentityAlgorithmRegistry:
         assert hill_formula.orders is None
         builtins = (rdkit_inchi_conn, rdkit_inchi, rdkit_smiles, hill_formula)
         assert not any(alg.uses_graph for alg in builtins)
-        # The graph algorithms apply at any order and read the point's graph;
-        # only `pm_low_t@0` stores it
-        graph_algs = {pm_conn: False, pm_low_t: True, amchi_low_t: False}
+        # The graph algorithms apply at any order and read the point's graph
         assert pm_conn.kind is IdentityKind.ISOMER
         assert pm_low_t.kind is IdentityKind.LOW_T_STEREOISOMER
         assert amchi_low_t.kind is IdentityKind.LOW_T_STEREOISOMER
-        for alg, stores_graph in graph_algs.items():
+        for alg in (pm_conn, pm_low_t, amchi_low_t):
             assert alg.name.endswith("@0")
             assert alg.orders is None
             assert alg.parent is None
             assert alg.uses_graph
-            assert alg.stores_graph is stores_graph
-
-    def test_stores_graph_implies_uses_graph(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """`register(stores_graph=True)` sets `uses_graph`; the dataclass checks it."""
-        monkeypatch.setattr(
-            IdentityAlgorithmRegistry,
-            "algorithms",
-            list(IdentityAlgorithmRegistry.algorithms),
-        )
-        algorithm = IdentityAlgorithmRegistry.register(
-            name="graph_copy",
-            kind=IdentityKind.GRAPH,
-            identity_fn=pm_low_t.identity_fn,
-            stores_graph=True,
-        )
-        assert algorithm.uses_graph
-        with pytest.raises(ValueError, match="must use one"):
-            IdentityAlgorithm(
-                name="bad",
-                kind=IdentityKind.GRAPH,
-                identity_fn=pm_low_t.identity_fn,
-                stores_graph=True,
-            )
 
     def test_builtins_ignore_graph(self, water: Geometry) -> None:
         """The built-in identity functions give the same value with a graph."""
@@ -335,21 +308,12 @@ class TestBuiltinIdentityFunctions:
         assert isinstance(a, IdentityResult)
         assert isinstance(b, IdentityResult)
         assert a.value == b.value
-        assert a.cache is not None
-        assert b.cache is not None
-        assert a.cache["reversed"] != b.cache["reversed"]
-        # The atom map takes the canonical graph to the (maybe reversed) graph
+        assert a.cache is None
+        # The atom map takes the canonical graph to the graph, in either direction
         canonical = protomol.from_json(a.value)
         assert a.atom_map is not None
         back = protomol.relabel(canonical, np.argsort(a.atom_map).tolist())
-        expected = protomol.reverse(ts_gra) if a.cache["reversed"] else ts_gra
-        assert back == protomol.without_stereo(expected)
-
-    def test_minimum_graph_has_no_reversal_cache(self, water: Geometry) -> None:
-        """A minimum's graph has no direction, so no `reversed` entry."""
-        result = pm_conn.identity_fn(water, protomol.from_geometry(water))
-        assert isinstance(result, IdentityResult)
-        assert result.cache is None
+        assert back in (protomol.without_stereo(ts_gra), protomol.without_stereo(rev))
 
     def test_pm_conn_needs_graph(self, water: Geometry) -> None:
         """Without a graph, `pm_conn@0` raises a ValueError."""
@@ -429,14 +393,11 @@ class TestBuiltinIdentityFunctions:
         expected = protomol.transition_state(
             protomol.with_parities(protomol.low_t(rxn), geo)
         )
-        assert result.cache is not None
-        if result.cache["reversed"]:
-            expected = protomol.reverse(expected)
+        assert result.cache is None
         assert result.atom_map is not None
         canonical = protomol.from_json(result.value)
-        assert protomol.relabel(canonical, np.argsort(result.atom_map).tolist()) == (
-            expected
-        )
+        back = protomol.relabel(canonical, np.argsort(result.atom_map).tolist())
+        assert back in (expected, protomol.reverse(expected))
 
     def test_pm_low_t_ts_reverse_and_relabelled(
         self, ts_point: tuple[Geometry, protomol.ReactionGraph]
@@ -455,7 +416,6 @@ class TestBuiltinIdentityFunctions:
         assert isinstance(rev, IdentityResult)
         assert isinstance(rel, IdentityResult)
         assert fwd.value == rev.value == rel.value
-        assert fwd.cache != rev.cache
 
     def test_pm_low_t_ts_enantiomers(
         self, ts_point: tuple[Geometry, protomol.ReactionGraph]

@@ -15,17 +15,23 @@ import pint
 from amchi import AmchiError
 from autogeom import GeometryConversionError, ureg
 from autogeom.vib import PESPoint, stationary_point_order, vibrational_analysis
-from protomol import AnyGraph, ReactionGraph, StereoReactionGraph, from_geometry
+from protomol import AnyGraph, from_geometry
 from sqlalchemy import event, inspect
 from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Mapper, UOWTransaction, aliased
 from sqlmodel import Session, col, select
 
-from .identity import IdentityAlgorithm, IdentityAlgorithmRegistry, IdentityResult
+from .identity import (
+    IdentityAlgorithm,
+    IdentityAlgorithmRegistry,
+    IdentityResult,
+    _is_reaction,
+)
 from .model_hash import ModelHashAlgorithm, ModelHashAlgorithmRegistry
 from .models import (
     GeometryRow,
     GeometryTrajectoryLink,
+    GraphAssignmentRow,
     IdentityAlgorithmRow,
     IdentityRow,
     IdentityStationaryLink,
@@ -46,7 +52,7 @@ from .models import (
     stage_hash,
 )
 from .property import PropertyKindRegistry, hessian_property_kind
-from .types import AxisKind
+from .types import AxisKind, GraphSource
 
 
 class AutostorageSession(Session):
@@ -110,7 +116,6 @@ def create_identity_algorithms(session: Session) -> None:
             session.add(row)
         row.kind = alg.kind
         row.parent_algorithm_name = parent_name
-        row.stores_graph = alg.stores_graph
     session.commit()
 
 
@@ -246,14 +251,15 @@ def _link_stage(session: Session, link: StageStationaryLink) -> StageRow | None:
     return None
 
 
-def _link_point(
-    session: Session, link: StageStationaryLink | IdentityStationaryLink
+def _resolve_point(
+    session: Session,
+    obj: StageStationaryLink | IdentityStationaryLink | GraphAssignmentRow,
 ) -> StationaryPointRow | None:
-    """Return the stationary point of `link`, via its relationship or foreign key."""
-    if link.stationary is not None:
-        return link.stationary
-    if link.stationary_id is not None:
-        return session.get(StationaryPointRow, link.stationary_id)
+    """Return the stationary point of `obj`, via its relationship or foreign key."""
+    if obj.stationary is not None:
+        return obj.stationary
+    if obj.stationary_id is not None:
+        return session.get(StationaryPointRow, obj.stationary_id)
     return None
 
 
@@ -306,7 +312,7 @@ def _changed_stages(session: Session) -> list[StageRow]:
     ]
     for obj in session.deleted:
         if isinstance(obj, StageStationaryLink):
-            point = _link_point(session, obj)
+            point = _resolve_point(session, obj)
             if point is None or point not in session.deleted:
                 candidates.append(_link_stage(session, obj))
     stages = {
@@ -377,7 +383,7 @@ def _stage_composition(
     elements: Counter[str] = Counter()
     charge = 0
     for link in _live_stage_links(session, stage):
-        point = _link_point(session, link)
+        point = _resolve_point(session, link)
         geo_row = None if point is None else _resolve_geometry(session, point)
         if geo_row is None:
             return None
@@ -537,33 +543,101 @@ def verify_valid_stationary_has_hessian(
             raise ValueError(msg)
 
 
+type _NewAssignments = dict[int, tuple[StationaryPointRow, list[GraphAssignmentRow]]]
+"""The new graph assignments of each point, by `id(point)`, in the order added."""
+
+
+def _new_assignments(session: Session) -> _NewAssignments:
+    """Return the new graph assignments in `session`, grouped by point."""
+    grouped: _NewAssignments = {}
+    for obj in session.new:
+        if isinstance(obj, GraphAssignmentRow):
+            point = _resolve_point(session, obj)
+            if point is not None:
+                grouped.setdefault(id(point), (point, []))[1].append(obj)
+    return grouped
+
+
+def _current_assignment(
+    point: StationaryPointRow, new: _NewAssignments
+) -> GraphAssignmentRow | None:
+    """Return the current assignment of `point`, including a new one."""
+    _, pending = new.get(id(point), (point, []))
+    for assignment in pending:
+        if assignment.is_current:
+            return assignment
+    return point.current_graph_assignment
+
+
+# Must stay above the listeners that read `is_current` (verify_graph_assignments,
+# add_registry_identities): SQLAlchemy runs them in the order they are registered.
 @event.listens_for(AutostorageSession, "before_flush")
-def verify_reaction_graph_order_before_flush(
+def set_current_graph_assignments_before_flush(
     session: Session,
     flush_context: UOWTransaction,  # noqa: ARG001
     instances: object,  # noqa: ARG001
 ) -> None:
-    """Check that a stationary point with a reaction graph has order 1 (pm P98).
+    """Make a point's newest caller assignment its current one.
 
-    The graph checked is the pending one, else, if the order changed, the stored
-    one. A minimum can't be a transition state, and a higher-order saddle point with
-    a reaction graph has no case yet.
+    The newest is the last added to the session, not the latest timestamp.
+    """
+    for point, pending in _new_assignments(session).values():
+        callers = [a for a in pending if a.source == GraphSource.CALLER]
+        if not callers:
+            continue
+        current = callers[-1]
+        for assignment in (*pending, *point.graph_assignments):
+            assignment.is_current = assignment is current
+
+
+def _verify_assignment(
+    session: Session, point: StationaryPointRow, assignment: GraphAssignmentRow
+) -> None:
+    """Check that an assigned graph fits its point's geometry and order.
 
     Raises:
-        ValueError: If a point's graph is a reaction graph and its order isn't 1.
+        ValueError: If the graph's symbols aren't the geometry's, in order, or the
+            graph is a reaction graph and the point is a minimum.
     """
-    for stp in (*session.new, *session.dirty):
-        if not isinstance(stp, StationaryPointRow) or stp.order == 1:
-            continue
-        gra = stp.pending_graph
-        if gra is None and _has_changes(stp, "order"):
-            gra = stp.graph
-        if isinstance(gra, ReactionGraph | StereoReactionGraph):
-            msg = (
-                f"StationaryPointRow {stp.id} has order {stp.order}, but its graph "
-                "is a reaction graph, which needs order 1."
-            )
-            raise ValueError(msg)  # noqa: TRY004  (an order mismatch, per pm P98)
+    gra = assignment.graph
+    geo_row = _resolve_geometry(session, point)
+    if gra is None or geo_row is None:
+        return
+    if tuple(gra.symbols) != tuple(geo_row.symbols):
+        msg = (
+            f"The graph assigned to StationaryPointRow {point.id} has symbols "
+            f"{list(gra.symbols)}, but its geometry has {list(geo_row.symbols)}."
+        )
+        raise ValueError(msg)
+    if point.order == 0 and _is_reaction(gra):
+        msg = (
+            f"StationaryPointRow {point.id} has order 0, but its assigned graph is a "
+            "reaction graph."
+        )
+        raise ValueError(msg)
+
+
+@event.listens_for(AutostorageSession, "before_flush")
+def verify_graph_assignments_before_flush(
+    session: Session,
+    flush_context: UOWTransaction,  # noqa: ARG001
+    instances: object,  # noqa: ARG001
+) -> None:
+    """Check new assignments, and the current one of a point whose inputs changed.
+
+    Raises:
+        ValueError: If an assigned graph's symbols aren't the geometry's, in
+            order, or a minimum is assigned a reaction graph.
+    """
+    new = _new_assignments(session)
+    for point, pending in new.values():
+        for assignment in pending:
+            _verify_assignment(session, point, assignment)
+    for point in session.dirty:
+        if isinstance(point, StationaryPointRow) and _identity_inputs_changed(point):
+            current = _current_assignment(point, new)
+            if current is not None:
+                _verify_assignment(session, point, current)
 
 
 @event.listens_for(AutostorageSession, "before_flush")
@@ -789,6 +863,7 @@ class _IdentityFlushContext:
     """
 
     session: Session
+    new_assignments: _NewAssignments = field(default_factory=dict)
     algorithms: list[IdentityAlgorithm] = field(
         default_factory=lambda: list(_ordered_algorithms())
     )
@@ -904,47 +979,41 @@ def _generate_identity(
     return None
 
 
-type _GraphGetter = Callable[[IdentityAlgorithm], AnyGraph | None]
-"""Returns the graph to pass to a `uses_graph` algorithm, or None to skip it."""
+type _GraphGetter = Callable[[], tuple[AnyGraph | None, GraphAssignmentRow | None]]
+"""Returns the graph for the `uses_graph` algorithms (None to skip them), and the
+assignment it came from."""
 
 
 def _graph_getter(
-    obj: StationaryPointRow,
-    geo_row: GeometryRow,
-    stored: dict[str, AnyGraph],
+    ctx: "_IdentityFlushContext", obj: StationaryPointRow, geo_row: GeometryRow
 ) -> _GraphGetter:
-    """Return the getter of the graph each `uses_graph` algorithm gets for `obj`.
+    """Return the getter of the graph the `uses_graph` algorithms get for `obj`.
 
-    The pending input graph, if any. Otherwise a stored graph, read before the
-    links were cleared: a `stores_graph` algorithm's own, else the preferred one
-    (the first of `stored`), kept only if the geometry has the same symbols in the
-    same order. Otherwise, a minimum's graph is perceived from its geometry (once,
-    warning on failure), and a saddle point skips the graph algorithms.
+    The current assignment's graph, if any. Otherwise, a minimum's graph is
+    perceived from its geometry (once, warning on failure), and a saddle point
+    skips the graph algorithms.
     """
-    pending = obj.pending_graph
-    default = next(iter(stored.values()), None)
-    perceived: list[AnyGraph | None] = []
+    cached: list[tuple[AnyGraph | None, GraphAssignmentRow | None]] = []
 
-    def _perceive() -> AnyGraph | None:
-        if not perceived:
+    def _get() -> tuple[AnyGraph | None, GraphAssignmentRow | None]:
+        if cached:
+            return cached[0]
+        current = _current_assignment(obj, ctx.new_assignments)
+        if current is not None:
+            cached.append((current.graph, current))
+        elif obj.order != 0:
+            cached.append((None, None))
+        else:
             try:
-                perceived.append(from_geometry(geo_row))
+                cached.append((from_geometry(geo_row), None))
             except _IDENTITY_ERRORS as err:
                 msg = (
                     f"Skipping graph identities for GeometryRow {geo_row.id}: no "
                     f"graph perceived ({type(err).__name__}: {err})."
                 )
-                warnings.warn(msg, IdentityGenerationWarning, stacklevel=5)
-                perceived.append(None)
-        return perceived[0]
-
-    def _get(algorithm: IdentityAlgorithm) -> AnyGraph | None:
-        if pending is not None:
-            return pending
-        gra = stored.get(algorithm.name, default)
-        if gra is not None and tuple(gra.symbols) == tuple(geo_row.symbols):
-            return gra
-        return _perceive() if obj.order == 0 else None
+                warnings.warn(msg, IdentityGenerationWarning, stacklevel=4)
+                cached.append((None, None))
+        return cached[0]
 
     return _get
 
@@ -966,14 +1035,20 @@ def _kept_identity_keys(
 
 
 def _link_identity(
-    obj: StationaryPointRow, ident: IdentityRow, result: IdentityResult
+    obj: StationaryPointRow,
+    ident: IdentityRow,
+    result: IdentityResult,
+    assignment: GraphAssignmentRow | None,
 ) -> None:
-    """Link `ident` to `obj`, with the result's atom map and cache, unless linked."""
+    """Link `ident` to `obj`, with the result and its assignment, unless linked."""
     if any(link.identity is ident for link in obj.identity_links):
         return
     atom_map = None if result.atom_map is None else list(result.atom_map)
     link = IdentityStationaryLink(
-        identity=ident, atom_map=atom_map, algorithm_cache=result.cache
+        identity=ident,
+        atom_map=atom_map,
+        algorithm_cache=result.cache,
+        graph_assignment=assignment,
     )
     obj.identity_links.append(link)
 
@@ -981,7 +1056,6 @@ def _link_identity(
 def _attach_identities(
     ctx: _IdentityFlushContext,
     obj: StationaryPointRow,
-    stored: dict[str, AnyGraph] | None = None,
     *,
     graph_only: bool = False,
 ) -> None:
@@ -994,23 +1068,23 @@ def _attach_identities(
     stationary points of the given order are skipped.
 
     Only algorithms that read the graph (`uses_graph`) are passed a graph (see
-    `_graph_getter`; `stored` holds the point's stored graphs from before its
-    links were cleared), the others get `None`. With `graph_only`, only the
-    `uses_graph` algorithms are run, and the other links are kept.
+    `_graph_getter`), and their links record its assignment; the others get
+    `None`. With `graph_only`, only the `uses_graph` algorithms are run, and the
+    other links are kept.
     """
     geo_row = _resolve_geometry(ctx.session, obj)
     if geo_row is None:
         # Without a geometry there is nothing to compute identities from
         return
 
-    get_graph = _graph_getter(obj, geo_row, stored or {})
+    get_graph = _graph_getter(ctx, obj, geo_row)
     keys = _kept_identity_keys(ctx, obj)
     for algorithm in ctx.algorithms:
         if not algorithm.applies_to(obj.order):
             continue
         if graph_only and not algorithm.uses_graph:
             continue
-        gra = get_graph(algorithm) if algorithm.uses_graph else None
+        gra, assignment = get_graph() if algorithm.uses_graph else (None, None)
         if algorithm.uses_graph and gra is None:
             continue
         name = algorithm.name
@@ -1026,7 +1100,8 @@ def _attach_identities(
             continue
 
         value = result.value
-        _link_identity(obj, _get_or_create_identity(ctx, name, value), result)
+        ident = _get_or_create_identity(ctx, name, value)
+        _link_identity(obj, ident, result, assignment)
         keys[name] = (name, value)
         if parent_key is not None:
             pending = ctx.pending_siblings.setdefault((parent_key, name), {})
@@ -1054,23 +1129,24 @@ def add_registry_identities_before_flush(
 
     Generates and attaches an `IdentityRow` for every registered algorithm (e.g.
     InChI, SMILES, Hill formula). Identities of persisted stationary points are
-    regenerated if their geometry or order changes, with the graph read back from
-    their links. A persisted point given a new graph, and nothing else, has only
+    regenerated if their geometry or order changes, from the current assignment.
+    A persisted point given a new current assignment, and nothing else, has only
     its `uses_graph` identities regenerated.
     """
     new = [obj for obj in session.new if isinstance(obj, StationaryPointRow)]
     dirty = [obj for obj in session.dirty if isinstance(obj, StationaryPointRow)]
     changed = [obj for obj in dirty if _identity_inputs_changed(obj)]
+    new_assignments = _new_assignments(session)
     regraphed = [
-        obj for obj in dirty if obj not in changed and obj.pending_graph is not None
+        point
+        for point, pending in new_assignments.values()
+        if any(a.is_current for a in pending) and point not in new + changed
     ]
     if not new and not changed and not regraphed:
         return
 
-    ctx = _IdentityFlushContext(session=session)
+    ctx = _IdentityFlushContext(session=session, new_assignments=new_assignments)
     graph_names = {a.name for a in ctx.algorithms if a.uses_graph}
-    # Read the stored graphs before the links are cleared
-    stored = {id(obj): obj.stored_graphs() for obj in changed}
     for obj in changed:
         obj.identity_links.clear()
     for obj in regraphed:
@@ -1080,20 +1156,9 @@ def add_registry_identities_before_flush(
     for obj in new:
         _attach_identities(ctx, obj)
     for obj in changed:
-        _attach_identities(ctx, obj, stored[id(obj)])
+        _attach_identities(ctx, obj)
     for obj in regraphed:
         _attach_identities(ctx, obj, graph_only=True)
-
-
-@event.listens_for(AutostorageSession, "after_flush")
-def clear_pending_graphs_after_flush(
-    session: Session,
-    flush_context: UOWTransaction,  # noqa: ARG001
-) -> None:
-    """Clear the input graphs that this flush consumed (a failed flush keeps them)."""
-    for obj in (*session.new, *session.dirty):
-        if isinstance(obj, StationaryPointRow):
-            obj.clear_pending_graph()
 
 
 def _link_algorithm_name(session: Session, link: IdentityStationaryLink) -> str | None:
@@ -1121,7 +1186,7 @@ def verify_identity_atom_maps_before_flush(
             continue
         if link not in session.new and not _has_changes(link, "atom_map"):
             continue
-        point = _link_point(session, link)
+        point = _resolve_point(session, link)
         if point is None:
             continue
         geo_row = _resolve_geometry(session, point)

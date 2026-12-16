@@ -7,7 +7,9 @@ from io import BytesIO
 from typing import Any
 
 import numpy as np
-from sqlalchemy import LargeBinary
+import protomol
+from protomol import AnyGraph
+from sqlalchemy import LargeBinary, Text
 from sqlalchemy.types import TypeDecorator
 
 __all__ = [
@@ -15,6 +17,9 @@ __all__ = [
     "AxisKind",
     "CompressedArrayTypeDecorator",
     "CompressedJSONTypeDecorator",
+    "GraphCheck",
+    "GraphSource",
+    "GraphTypeDecorator",
     "IdentityKind",
     "ModelHashKind",
     "Role",
@@ -104,6 +109,39 @@ class CompressedJSONTypeDecorator(TypeDecorator):
         return json.loads(_decompress(value))
 
 
+class GraphTypeDecorator(TypeDecorator):
+    """Stores a protomol graph as its JSON (`protomol.to_json`) and loads it back."""
+
+    impl = Text
+    cache_ok = True
+
+    def process_bind_param(self, value: AnyGraph | None, dialect: Any) -> str | None:  # noqa: ANN401, ARG002
+        """Convert a protomol graph to JSON for the database."""
+        return None if value is None else protomol.to_json(value)
+
+    def process_result_value(self, value: str | None, dialect: Any) -> AnyGraph | None:  # noqa: ANN401, ARG002
+        """Convert JSON from the database back to a protomol graph."""
+        return None if value is None else protomol.from_json(value)
+
+
+class GraphSource(StrEnum):
+    """Where an assigned graph came from."""
+
+    CALLER = "caller"
+    PERCEIVED = "perceived"
+    """Perceived from the geometry, initially or as a connectivity correction."""
+    MEASURED = "measured"
+    """A correction with parities re-read from the geometry at the graph's own sites."""
+
+
+class GraphCheck(StrEnum):
+    """The result of checking an assigned graph against its point's geometry."""
+
+    UNCHECKED = "unchecked"
+    CONSISTENT = "consistent"
+    INCONSISTENT = "inconsistent"
+
+
 class Role(StrEnum):
     """Relationship between calculations and geometries/trajectories."""
 
@@ -134,24 +172,6 @@ class IdentityKind(StrEnum):
         if self is IdentityKind.GRAPH:
             return None
         return IDENTITY_KIND_LADDER.index(self)
-
-    @property
-    def graph_preference(self) -> int:
-        """Sort key for the stored graph a point reads (lowest first).
-
-        `low_t_stereoisomer` first, then down the ladder (`stereoisomer`, `isomer`,
-        `formula`), then the finer kinds, then the off-ladder `graph`.
-
-        Examples:
-            >>> sorted(IdentityKind, key=lambda k: k.graph_preference)[:3]
-            [<IdentityKind.LOW_T_STEREOISOMER: 'low_t_stereoisomer'>, \
-<IdentityKind.STEREOISOMER: 'stereoisomer'>, <IdentityKind.ISOMER: 'isomer'>]
-        """
-        rank = self.rank
-        if rank is None:
-            return len(IDENTITY_KIND_LADDER)
-        base = IDENTITY_KIND_LADDER.index(IdentityKind.LOW_T_STEREOISOMER)
-        return base - rank if rank <= base else rank
 
 
 IDENTITY_KIND_LADDER = (

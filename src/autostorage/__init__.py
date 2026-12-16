@@ -37,6 +37,7 @@ from .models import (
     CalculationTrajectoryLink,
     GeometryRow,
     GeometryTrajectoryLink,
+    GraphAssignmentRow,
     IdentityAlgorithmRow,
     IdentityRow,
     IdentityStationaryLink,
@@ -66,7 +67,7 @@ from .property import (
     gradient_property_kind,
     hessian_property_kind,
 )
-from .types import AxisKind, IdentityKind, ModelHashKind, Role
+from .types import AxisKind, GraphCheck, GraphSource, IdentityKind, ModelHashKind, Role
 
 __all__ = [
     "AutostorageSession",
@@ -78,6 +79,9 @@ __all__ = [
     "Database",
     "GeometryRow",
     "GeometryTrajectoryLink",
+    "GraphAssignmentRow",
+    "GraphCheck",
+    "GraphSource",
     "IdentityAlgorithm",
     "IdentityAlgorithmRegistry",
     "IdentityAlgorithmRow",

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import protomol
 import pytest
 from autogeom import Geometry, ureg
 from pydantic import ValidationError
@@ -30,6 +31,7 @@ from autostorage.models import (
     CalculationTrajectoryLink,
     GeometryRow,
     GeometryTrajectoryLink,
+    GraphAssignmentRow,
     IdentityAlgorithmRow,
     IdentityRow,
     IdentityStationaryLink,
@@ -48,7 +50,7 @@ from autostorage.models import (
     ValidationRow,
     identity_value_hash,
 )
-from autostorage.types import AxisKind, ModelHashKind, Role
+from autostorage.types import AxisKind, GraphSource, ModelHashKind, Role
 
 
 @pytest.fixture
@@ -594,6 +596,29 @@ class TestStationaryPointRow:
             assert len(stp.identity_links) >= 1  # Auto-populated
 
 
+class TestGraphAssignmentRow:
+    """Tests for GraphAssignmentRow model."""
+
+    def test_one_current_assignment_per_point(
+        self, database: Database, calculation: CalculationRow, water: GeometryRow
+    ) -> None:
+        """A point can't have two current assignments."""
+        gra = protomol.StereoMolGraph(symbols=["O", "H", "H"], bonds=[(0, 1), (0, 2)])
+        with database.session() as session:
+            stp = StationaryPointRow(geometry=water, calculation=calculation)
+            session.add_all(
+                GraphAssignmentRow(
+                    stationary=stp,
+                    graph=gra,
+                    source=GraphSource.PERCEIVED,
+                    is_current=True,
+                )
+                for _ in range(2)
+            )
+            with pytest.raises(IntegrityError, match="UNIQUE"):
+                session.commit()
+
+
 class TestStageRow:
     """Tests for StageRow model."""
 
@@ -981,8 +1006,9 @@ class TestLinkModels:
     ) -> None:
         """Deleting a geometry, calculation, or model deletes the data that needs it.
 
-        Properties, stationary points (with their identity and stage links), and
-        validations go; geometries, stages, steps, and identities are kept.
+        Properties, stationary points (with their identity and stage links and
+        graph assignments), and validations go; geometries, stages, steps, and
+        identities are kept.
         """
         with database.session() as session:
             geo = GeometryRow(symbols=["H", "H"], coordinates=[[0, 0, 0], [0, 0, 0.74]])
@@ -1004,7 +1030,9 @@ class TestLinkModels:
                 property_kind_name=energy_property_kind.name,
                 value=-1.0,
             )
-            session.add_all([point, step, energy])
+            gra = protomol.StereoMolGraph(symbols=["H", "H"], bonds=[(0, 1)])
+            assignment = GraphAssignmentRow(stationary=point, graph=gra)
+            session.add_all([point, step, energy, assignment])
             session.commit()
             assert session.exec(select(IdentityStationaryLink)).all()
 
@@ -1021,6 +1049,7 @@ class TestLinkModels:
                 StationaryPointRow,
                 IdentityStationaryLink,
                 StageStationaryLink,
+                GraphAssignmentRow,
             ]
             calculation_data = [*point_data, ValidationRow, StepValidationLink]
             gone, kept = {
