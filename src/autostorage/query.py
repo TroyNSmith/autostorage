@@ -73,7 +73,7 @@ def stationary_points(  # noqa: PLR0913
         level: Level of theory of the calculation that found the points (see
             `calculations`). Their geometries can have properties at other levels.
         calc_type: Type of the calculation that found the points.
-        order: Order of the points: 0 for minima, 1 for transition states.
+        order: Order of the points: 0 for minima, 1 for saddle points.
         has_steps: Whether the points are in any stage of a step.
         include_pseudo: Whether to also select pseudo stationary points.
     """
@@ -222,7 +222,7 @@ def identities(
 
     Args:
         algorithm: Identity algorithm, its row, or its name.
-        order: Order of the points: 0 for minima, 1 for transition states.
+        order: Order of the points: 0 for minima, 1 for saddle points.
         include_pseudo: Whether to also select identities that only pseudo stationary
             points have.
     """
