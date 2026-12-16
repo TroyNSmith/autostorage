@@ -1,0 +1,95 @@
+---
+title: "Logging an Energy Calculation"
+guide-section: "Examples"
+---
+
+Read a geometry, and open a session on a new database.
+
+```{python}
+from pathlib import Path
+
+from autostorage import Database, GeometryRow
+
+cwd = Path(__file__).parent
+
+db = Database(cwd / "01-scf.db")
+session = db.session()
+
+geo = GeometryRow.from_xyz_file(cwd / "h2o.xyz", charge=0, spin=0)
+```
+
+Set up the job with OPI.
+
+```{python}
+from opi.core import Calculator
+
+from autostorage.opi import output, structure
+
+# Resources for ORCA, which can use more memory than it is told: give it 3/4 of the allocation
+NCORES = 1  # more cores don't speed up a job this small
+MEMORY = 1000  # allocated per core, in MB
+ORCA_MEMORY = int(0.75 * MEMORY * 1e6 / 2**20)  # MiB
+
+out_dir = cwd / "01-scf"
+out_dir.mkdir(exist_ok=True)
+
+calc = Calculator(basename="scf", working_dir=out_dir, version_check=False)
+calc.structure = structure.from_geometry(geo)
+calc.input.add_simple_keywords("hf", "def2-svp")
+calc.input.ncores = NCORES
+calc.input.memory = ORCA_MEMORY
+```
+
+Look the job up, and run ORCA only if it isn't stored yet.
+The output is then converted to rows, with the model read from the input that ORCA ran.
+
+The output files of this job are kept next to the example, so it also works without ORCA.
+To run ORCA yourself, delete the folder `01-scf`.
+
+```{python}
+row = output.find_calculation(session, calc.input, geometry=geo)
+if row is None:
+    out = calc.get_output()
+    if not out.terminated_normally():
+        calc.write_and_run()
+    out.parse()
+    row = output.calculation(session, out, geometry=geo, calc_type="single_point")
+    session.commit()
+```
+
+The energy is now stored with its geometry, the model, and the input that ORCA ran.
+
+```{python}
+import numpy as np
+
+from autostorage import CalculationRow
+
+with db.session() as new_session:
+    stored = new_session.get(CalculationRow, row.id)
+    (energy,) = stored.properties
+    print(energy.property_kind_name, float(energy.value))
+
+    assert energy.property_kind_name == "energy"
+    # "FINAL SINGLE POINT ENERGY" in ORCA 7.0.0's output file
+    energy_tolerance = 1e-6  # Hartree; ORCA's default SCF convergence
+    assert np.isclose(energy.value, -75.960124442109, rtol=0, atol=energy_tolerance)
+    model = stored.model
+    assert (model.program, model.method, model.basis) == ("orca", "hf", "def2-svp")
+    assert model.keywords == {}
+    (link,) = stored.geometry_links
+    assert link.role == "input"
+    assert link.geometry is energy.geometry
+    # The coordinates from the file, not ORCA's rounded copy
+    assert np.array_equal(link.geometry.coordinates, geo.coordinates)
+    assert "!def2-svp" in stored.input_provenance["input"]
+    assert stored.output_provenance["program_version"].startswith("7.")
+
+    # The same job is found again, even on more cores, but not with another basis set
+    calc.input.ncores = 2
+    assert output.find_calculation(new_session, calc.input, geometry=geo) is stored
+    calc.input.remove_simple_keywords("def2-svp")
+    calc.input.add_simple_keywords("def2-tzvp")
+    assert output.find_calculation(new_session, calc.input, geometry=geo) is None
+
+session.close()
+```

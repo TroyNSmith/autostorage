@@ -10,7 +10,7 @@ For larger changes, please open an issue first to discuss the idea.
 3. In the clone, install the environments and the Git hooks:
    ```bash
    pixi install --all
-   pixi run lefthook install
+   pixi run -e dev lefthook install
    ```
 
 The project follows the [copier-pixi-python](https://github.com/avcopan/copier-pixi-python) template, whose README explains the tooling in more detail.
@@ -34,6 +34,16 @@ pixi run -e test pytest tests/test_models.py::TestGeometryRow
 Coverage must stay at or above 80%.
 Docstrings use the [Google style](https://google.github.io/styleguide/pyguide.html#38-comments-and-docstrings), with types taken from the annotations rather than repeated in `Args:` and `Returns:`.
 Docstring examples run as doctests, so keep them working.
+
+### Examples
+
+The tests run every `examples/*.qmd`, without ORCA: the repository holds the output files of its jobs (the ones that `.gitignore` lets through), and an example runs ORCA only if they are missing.
+After changing a job in an example, run it again and prepare its files for the commit:
+
+1. Delete the example's folder in `examples/`, then run the example with ORCA on the `PATH`.
+2. Run `pixi run examples-clean`, which deletes the files that aren't needed, and removes the host name and directories from the rest.
+
+An example should check that `output.find_calculation` finds its stored jobs, so that it fails if the files are out of date.
 
 ### Developing against a local autogeom
 
@@ -73,7 +83,8 @@ Modules are layered, and a module may only import from the layers below it.
 `pixi run imports` enforces this with the contract in `pyproject.toml`:
 
 ```
-autostorage.database                    (highest)
+autostorage.opi                         (highest; optional, needs the `opi` extra)
+autostorage.database
 autostorage.events
 autostorage.query
 autostorage.property | autostorage.identity | autostorage.model_hash

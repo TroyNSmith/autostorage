@@ -1,0 +1,124 @@
+---
+title: "Registering an Identity Algorithm"
+guide-section: "Examples"
+---
+
+Register your own identity algorithm to group stationary points in a way that the built-in ones don't.
+This one tells the conformers of butane apart by the dihedral angle of their carbon chain.
+
+An identity function returns the identity of a geometry.
+Because the algorithm has a parent, the function also gets `other_geos`: one geometry for each conformer already found among the points with the same InChI.
+It returns the label of a conformer that matches, or makes a new one.
+
+```{python}
+from autogeom import dihedral
+
+from autostorage import IdentityAlgorithmRegistry, IdentityKind, rdkit_inchi
+
+TOLERANCE = 30  # degrees; well below the 120 degrees between the minima of a C-C rotation
+
+
+def chain_angle(geo):
+    """C-C-C-C dihedral angle, in degrees."""
+    if list(geo.symbols[:4]) != ["C"] * 4:
+        msg = "The first four atoms must be the carbon chain."
+        raise ValueError(msg)  # the point is stored without this identity, with a warning
+    return dihedral(geo, [0, 1, 2, 3], degrees=True)
+
+
+def chain_conformer_identity(geo, gra=None, other_geos=None):
+    """Label a conformer by its chain angle, reusing the label of one that matches."""
+    angle = chain_angle(geo)
+    for label, other in (other_geos or {}).items():
+        difference = (angle - chain_angle(other) + 180) % 360 - 180  # across +-180 degrees
+        if abs(difference) < TOLERANCE:
+            return label
+    return f"C-C-C-C {angle:.0f}"
+
+
+chain_conformer = IdentityAlgorithmRegistry.register(
+    name="chain_conformer",
+    kind=IdentityKind.CONFORMER,
+    identity_fn=chain_conformer_identity,
+    parent=rdkit_inchi,
+    orders={0},  # minima only, like the parent
+)
+```
+
+Register the algorithm before you open the database, which keeps a table of them.
+
+```{python}
+from pathlib import Path
+
+import autogeom
+import numpy as np
+
+from autostorage import (
+    CalculationRow,
+    Database,
+    GeometryRow,
+    ModelRow,
+    StationaryPointRow,
+)
+
+cwd = Path(__file__).parent
+
+db_path = cwd / "08-custom-identity.db"
+db_path.unlink(missing_ok=True)  # start over
+db = Database(db_path)
+session = db.session()
+```
+
+Store four minima: the anti conformer, the gauche one at two levels of theory, and the mirror image of the gauche one.
+
+```{python}
+anti, gauche, gauche_hf = autogeom.from_xyz_trajectory_file(
+    cwd / "butane-conformers.xyz", charge=0, spin=0
+)
+mirror = gauche.model_copy(update={"coordinates": gauche.coordinates * [-1, 1, 1]})
+
+xtb = ModelRow(program="orca", method="xtb")
+hf = ModelRow(program="orca", method="hf", basis="def2-svp")
+points = []
+for geo, model in ((anti, xtb), (gauche, xtb), (gauche_hf, hf), (mirror, xtb)):
+    point = StationaryPointRow(
+        geometry=GeometryRow.get_or_create(session, geo),
+        calculation=CalculationRow(model=model, calc_type="optimization"),
+        order=0,
+    )
+    session.add(point)
+    points.append(point)
+session.commit()
+```
+
+All four are one species, but three conformers.
+The two levels of theory agree on the gauche conformer, and its mirror image is a conformer of its own.
+
+```{python}
+from autostorage import query
+
+with db.session() as new_session:
+    for identity in new_session.exec(query.identities(chain_conformer)):
+        found = new_session.exec(query.stationary_points(identity=identity)).all()
+        print(f"{identity.value:14} {len(found)} point(s)")
+```
+
+```{python}
+def label(point):
+    """Conformer label of a stationary point."""
+    (value,) = [
+        link.identity.value
+        for link in point.identity_links
+        if link.identity.algorithm_name == chain_conformer.name
+    ]
+    return value
+
+
+labels = [label(point) for point in points]
+assert labels[1] == labels[2]
+assert len(set(labels)) == 3
+assert len(session.exec(query.identities(rdkit_inchi)).all()) == 1
+assert np.isclose(chain_angle(mirror), -chain_angle(gauche))
+
+session.close()
+```

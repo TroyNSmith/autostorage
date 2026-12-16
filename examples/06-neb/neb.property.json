@@ -1,0 +1,26 @@
+{
+    "Calculation_Info": {
+        "Charge": 0,
+        "Mult": 1,
+        "NumOfAtoms": 3,
+        "NumOfAuxCBasisFuncts": 0,
+        "NumOfAuxJBasisFuncts": 0,
+        "NumOfAuxJKBasisFuncts": 0,
+        "NumOfBasisFuncts": 33,
+        "NumOfCABSBasisFuncts": 0,
+        "NumOfElectrons": 14
+    },
+    "Calculation_Status": {
+        "Status": "NORMAL TERMINATION",
+        "progName": "orca",
+        "version": "7.0.0"
+    },
+    "Calculation_Timings": {
+        "GTOINT": 0.9806469999999998,
+        "NEB": 78.235412,
+        "SCF": 2.1569860000000003,
+        "SCFGRAD": 0.8668639999999996,
+        "SUM": 82.239909
+    },
+    "Geometries": []
+}

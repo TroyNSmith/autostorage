@@ -5,6 +5,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 ### Added
+- **`autostorage.opi`**, for the ORCA Python interface, with the new optional dependency `autostorage[opi]` (`orca-pi>=3.0.0,<4`). `autostorage` itself doesn't import it.
+  - `output.calculation` adds a finished single point, gradient, Hessian or optimization job to a session, as a `CalculationRow` with its geometries, energies, gradients, Hessians, input text and ORCA version. The `ModelRow` is read from the job's input file. A job that is already stored isn't added again.
+  - `output.calculation` also stores relaxed scans of one distance, angle or dihedral, as a trajectory of the optimized points with their energies. See the new example "Logging a Dihedral Scan".
+  - `output.find_calculation` looks a job up by its input and starting geometry, to skip running it again.
+  - `structure.from_geometry` converts a geometry to an OPI structure, and `structure.geometry` converts one back, reusing an equal geometry row.
+- **More queries in `autostorage.query`**: `stationary_points`, `calculations`, `property_values`, `steps` and `identities` build statements with optional filters, such as an identity or a level of theory (equal `exact_hash`). Geometries and models can be looked up without storing them. See the new "Queries" page of the user guide.
+- `GeometryRow.get_or_create` and `ModelRow.get_or_create` return an equal row that is pending or stored, or add a new one, as `StageRow.get_or_create` does. `GeometryRow.find` only looks.
+- **New examples**: a conformer search (GOAT), a saddle point optimization, a reaction path (NEB), a reaction step with its IRC, a custom identity algorithm and a custom property kind.
+- The examples run without ORCA, from output files in the repository, and CI tests them. They set the cores and memory of their ORCA jobs.
 - **Assigned graphs** (ADR 0001): a point's graph is a `GraphAssignmentRow` (table `graph_assignment`), added to the session like any other row: `session.add(GraphAssignmentRow(stationary=stp, graph=rxn))`. It stores the protomol graph (as JSON, `types.GraphTypeDecorator`) with its `source` (`GraphSource`), the assignment it `corrects`, `is_forced`, `is_current`, its `check` result (`GraphCheck`) and `check_details`, the perceiving `protomol_version` and `autogeom_version`, and `created_at`. Only caller assignments exist so far; the other columns keep their defaults. On flush, a point's last-added caller assignment becomes current (a partial unique index allows only one), and `StationaryPointRow.graph_assignments` lists them, oldest first.
 - `IdentityStationaryLink.graph_assignment_id` (and `graph_assignment`): the assignment a graph identity was computed from (`None` for the other identities, and for a minimum's graph perceived on the fly).
 
@@ -15,6 +24,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A minimum perceived on the fly has no assignment yet, so its `graph` is `None`, and changing its order to a saddle point drops its graph identities until it is assigned a graph.
 
 ### Removed
+- **`query.stationary_point_by_identity`**: use `query.stationary_points(identity=(algorithm, value))`.
+- **`examples/scan.py`, `examples/stationary.py` and `examples/transition.py`**, in favor of `examples/*.qmd`, which the tests run.
 - `StationaryPointRow(graph=...)`, `stp.graph = ...`, `pending_graph`, `clear_pending_graph()` and `stored_graphs()`.
 - `stores_graph` on `IdentityAlgorithm`, `IdentityAlgorithmRegistry.register` and `IdentityAlgorithmRow`, and `IdentityKind.graph_preference`. Graphs stored only in `pm_low_t@0` values are not carried over; rebuild the database.
 

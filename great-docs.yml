@@ -193,7 +193,11 @@ authors:
     # github: 
     # orcid: 
     # homepage: 
-
+  - name: Troy N. Smith
+    role: Author
+    # affiliation: 
+    email: troy.smith@uga.edu
+    
 # Funding
 # -------
 # Funding organization (copyright holder / funder).

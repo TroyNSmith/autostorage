@@ -20,6 +20,10 @@ dependencies = [
 ]
 requires-python = ">= 3.13"
 
+[project.optional-dependencies]
+# ORCA Python interface, for `autostorage.opi` (keep in step with pixi.toml)
+opi = ["orca-pi>=3.0.0,<4"]
+
 [project.urls]
 Repository = "https://github.com/avcopan/autostorage"
 Documentation = "https://avcopan.github.io/autostorage/"
@@ -68,6 +72,7 @@ exclude_type_checking_imports = true
 name = "Module Layering"
 type = "layers"
 layers = [
+    "autostorage.opi",
     "autostorage.database",
     "autostorage.events",
     "autostorage.query",
@@ -82,6 +87,7 @@ layers = [
 testpaths = ["tests", "src"]
 addopts = [
     "--doctest-modules",
+    "--doctest-ignore-import-errors",  # `autostorage.opi` without the `opi` extra
     "--cov=autostorage",
     "--cov-report=term-missing",
     "--cov-report=html",

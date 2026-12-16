@@ -1,0 +1,139 @@
+---
+title: "Logging a Conformer Search"
+guide-section: "Examples"
+---
+
+A GOAT conformer search finds many conformers in one job.
+`autostorage.opi` doesn't convert these jobs, so this example builds the rows itself.
+
+```{python}
+from pathlib import Path
+
+from autostorage import Database, GeometryRow
+
+cwd = Path(__file__).parent
+
+db_path = cwd / "04-goat.db"
+db_path.unlink(missing_ok=True)  # start over
+db = Database(db_path)
+session = db.session()
+
+geo = GeometryRow.from_xyz_file(cwd / "butane.xyz", charge=0, spin=0)
+```
+
+Search for the conformers of butane with GFN2-xTB.
+The output files are kept next to the example, so it also works without ORCA.
+To run ORCA yourself, delete the folder `04-goat`.
+
+```{python}
+import re
+
+from opi.core import Calculator
+
+from autostorage.opi import output, structure
+
+# Resources for ORCA, which can use more memory than it is told: give it 3/4 of the allocation
+NCORES = 4  # ORCA runs its search workers side by side
+MEMORY = 1000  # allocated per core, in MB
+ORCA_MEMORY = int(0.75 * MEMORY * 1e6 / 2**20)  # MiB
+
+out_dir = cwd / "04-goat"
+out_dir.mkdir(exist_ok=True)
+
+calc = Calculator(basename="goat", working_dir=out_dir, version_check=False)
+calc.structure = structure.from_geometry(geo)
+calc.input.add_simple_keywords("xtb", "goat")
+calc.input.ncores = NCORES
+calc.input.memory = ORCA_MEMORY
+
+out = calc.get_output()
+if not out.terminated_normally():
+    calc.write_and_run()
+version = re.search(r"Program Version (\S+)", out.get_outfile().read_text()).group(1)
+```
+
+ORCA writes the conformers to one file, with the energy of each in its comment line.
+
+```{python}
+import autogeom
+
+ensemble = out_dir / "goat.finalensemble.xyz"
+conformers = autogeom.from_xyz_trajectory_file(ensemble, charge=0, spin=0)
+comments = autogeom.xyz_trajectory_comments(ensemble.read_text())
+energies = [float(comment.split()[0]) for comment in comments]
+```
+
+Store the search as one calculation.
+Each conformer is an output geometry, with an energy and a stationary point of order 0.
+The search computes no Hessians, so nothing confirms yet that each structure is a minimum, and the points are not validated.
+
+```{python}
+from autostorage import (
+    CalculationGeometryLink,
+    CalculationRow,
+    ModelRow,
+    PropertyValueRow,
+    Role,
+    StationaryPointRow,
+)
+
+search = CalculationRow(
+    model=ModelRow(program="orca", program_version=version, method="xtb"),
+    calc_type="conformer_search",
+    input_provenance={"input": out.get_file(".inp").read_text()},
+    output_provenance={"program_version": version},
+    geometry_links=[CalculationGeometryLink(geometry=geo, role=Role.INPUT)],
+)
+session.add(search)
+for conformer, energy in zip(conformers, energies, strict=True):
+    row = GeometryRow.get_or_create(session, conformer)
+    search.geometry_links.append(CalculationGeometryLink(geometry=row, role=Role.OUTPUT))
+    search.properties.append(
+        PropertyValueRow(property_kind_name="energy", geometry=row, value=energy)
+    )
+    session.add(StationaryPointRow(geometry=row, calculation=search, order=0))
+session.commit()
+```
+
+Every stationary point got its identities when it was stored, so the conformers can be found by their InChI.
+Load their energies with one query, and take the lowest.
+
+```{python}
+from autostorage import energy_property_kind, query, rdkit_inchi
+
+BUTANE = "InChI=1S/C4H10/c1-3-4-2/h3-4H2,1-2H3"
+
+with db.session() as new_session:
+    stmt = query.stationary_points(identity=(rdkit_inchi, BUTANE), order=0)
+    geometries = [point.geometry for point in new_session.exec(stmt)]
+    stmt = query.property_values("energy", geometry=geometries)
+    values = sorted(new_session.exec(stmt), key=lambda prop: float(prop.value))
+    lowest = values[0]
+
+    print("C-C-C-C (degrees)  Energy (kcal/mol)")
+    for prop in values:
+        angle = autogeom.dihedral(prop.geometry, [0, 1, 2, 3], degrees=True)
+        relative = energy_property_kind.from_native(prop.value - lowest.value, "kcal/mol")
+        print(f"{angle:17.0f}  {float(relative):17.2f}")
+```
+
+```{python}
+import numpy as np
+
+with db.session() as new_session:
+    stored = new_session.get(CalculationRow, search.id)
+    roles = [link.role for link in stored.geometry_links]
+    assert (roles.count("input"), roles.count("output")) == (1, len(conformers))
+    assert len(values) == len(conformers)
+    assert not any(point.is_validated for point in stored.stationary_points)
+
+    # Butane is most stable with its carbon chain stretched out (anti)
+    anti = autogeom.dihedral(lowest.geometry, [0, 1, 2, 3])
+    angle_tolerance = 1e-2  # unitless, as a cosine; the optimizer's convergence
+    assert np.isclose(np.cos(anti), -1, rtol=0, atol=angle_tolerance)
+
+    # The kept output files are from this input
+    assert output.find_calculation(new_session, calc.input, geometry=geo) is stored
+
+session.close()
+```

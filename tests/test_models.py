@@ -11,7 +11,7 @@ from typing import Any
 import numpy as np
 import protomol
 import pytest
-from autogeom import ureg
+from autogeom import Geometry, ureg
 from pydantic import ValidationError
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.exc import IntegrityError
@@ -720,6 +720,64 @@ class TestStageRow:
             session.add(stage)
             with pytest.raises(IntegrityError, match="chk_stage_count"):
                 session.flush()
+
+
+class TestGeometryGetOrCreate:
+    """Tests for GeometryRow.find and GeometryRow.get_or_create."""
+
+    def test_equal_geometry_same_row(
+        self, water: GeometryRow, database: Database
+    ) -> None:
+        """An equal geometry gives the pending row, then the stored one."""
+        geo = Geometry(**water.model_dump(include=set(Geometry.model_fields)))
+        with database.session() as session:
+            assert GeometryRow.find(session, geo) is None
+            row = GeometryRow.get_or_create(session, geo)
+            assert row in session.new
+            assert GeometryRow.get_or_create(session, water) is row
+            session.commit()
+            row_id = row.id
+
+        with database.session() as session:
+            found = GeometryRow.get_or_create(session, geo)
+            assert found.id == row_id
+            assert found not in session.new
+
+    def test_deleted_geometry_not_found(
+        self, water: GeometryRow, database: Database
+    ) -> None:
+        """A row that is about to be deleted is not found."""
+        with database.session() as session:
+            session.add(water)
+            session.commit()
+            session.delete(water)
+            assert GeometryRow.find(session, water) is None
+
+
+class TestModelGetOrCreate:
+    """Tests for ModelRow.get_or_create."""
+
+    @pytest.mark.parametrize("commit", [False, True])
+    def test_equal_model_same_row(
+        self,
+        database: Database,
+        commit: bool,  # noqa: FBT001
+    ) -> None:
+        """A model is reused, pending or stored, only if every field is equal."""
+        model = Model(
+            program="orca", program_version="6", method="hf", keywords={"a": 1}
+        )
+        with database.session() as session:
+            row = ModelRow.get_or_create(session, model)
+            assert row in session.new
+            if commit:
+                session.commit()
+            assert (
+                ModelRow.get_or_create(session, ModelRow(**model.model_dump())) is row
+            )
+            for change in ({"program_version": "7"}, {"keywords": {"a": 2}}):
+                other = model.model_copy(update=change)
+                assert ModelRow.get_or_create(session, other) is not row
 
 
 class TestStageGetOrCreate:

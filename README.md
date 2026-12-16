@@ -26,11 +26,12 @@ Or install it from PyPI:
 pip install autostorage  # or: uv add autostorage
 ```
 
+To store ORCA results through the [ORCA Python interface](https://www.faccts.de/docs/opi/) (`autostorage.opi`), install `autostorage[opi]` from PyPI, or add `orca-pi` with Pixi.
+
 ## Usage
 
 ```python
 import numpy as np
-from sqlmodel import select
 
 from autostorage import (
     CalculationGeometryLink,
@@ -81,25 +82,18 @@ with Database("workflow.db") as db, db.session() as session:
     session.commit()
 
     # Query the energy back by geometry and property kind.
-    found = session.exec(
-        select(PropertyValueRow).where(
-            PropertyValueRow.geometry_id == geo.id,
-            PropertyValueRow.property_kind_name == "energy",
-        )
-    ).one()
+    found = session.exec(query.property_values("energy", geometry=geo)).one()
     print(float(found.value))
 
     # Stationary points are automatically given identities (InChI, SMILES,
     # Hill formula), which can be used to look them up.
     session.add(StationaryPointRow(geometry=geo, calculation=calc))
     session.commit()
-    stmt = query.stationary_point_by_identity(rdkit_inchi, "InChI=1S/H2O/h1H2")
+    stmt = query.stationary_points(identity=(rdkit_inchi, "InChI=1S/H2O/h1H2"))
     print(session.exec(stmt).all())
 ```
 
 `Database.session()` returns an `AutostorageSession` (a `sqlmodel.Session`, so `session.exec(...)` is available) that supports the context manager protocol. Validation and automatic identities are only applied by these sessions. Sessions don't commit automatically: call `session.commit()` explicitly to persist changes.
-
-For a full worked example covering geometries, trajectories, results, stationary points, stages, and steps, see [`examples/stationary.py`](https://github.com/avcopan/autostorage/blob/main/examples/stationary.py).
 
 See the [documentation](https://avcopan.github.io/autostorage/) for the user guide and API reference.
 

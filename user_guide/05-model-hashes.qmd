@@ -40,19 +40,23 @@ Models stored before this feature, or before an algorithm was registered, get no
 
 ## Is this already done?
 
-Hash an in-memory model and look it up with `query.model_by_hash`:
+Pass an in-memory model as the `level` of a query to find calculations with the same `exact_hash`:
 
 ```python
-from autostorage import Database, Model, exact_hash, minimal_hash, query
+from autostorage import Database, Model, minimal_hash, query
 
 model = Model(program="orca", method="B3LYP", basis="6-31G*")
 
 with Database(":memory:") as db, db.session() as session:
+    # This program and these keywords, in any version
+    same = session.exec(query.calculations(level=model)).all()
+    # Models with any program or keywords
     stmt = query.model_by_hash(minimal_hash, minimal_hash.hash(model))
-    similar = session.exec(stmt).all()  # any program or keywords
-    stmt = query.model_by_hash(exact_hash, exact_hash.hash(model))
-    same = session.exec(stmt).all()  # this program and these keywords
+    similar = session.exec(stmt).all()
 ```
+
+See [Queries](07-queries.qmd) for the other filters.
+`ModelRow.get_or_create` is stricter: it reuses a stored model only if every field is equal, including the program version.
 
 ## Registering your own algorithm
 

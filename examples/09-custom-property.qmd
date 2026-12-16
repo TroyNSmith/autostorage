@@ -1,0 +1,95 @@
+---
+title: "Registering a Property Kind"
+guide-section: "Examples"
+---
+
+Energies, gradients and Hessians are built in.
+Register a property kind to store anything else, such as a dipole moment.
+
+A property kind has a name, the units that its values are stored in, and a function that checks their shape.
+A dipole moment is a vector, so its shape is `(3,)` for any geometry.
+
+```{python}
+from autostorage import PropertyKindRegistry
+
+
+def is_vector(value, geo_row):
+    """Check that a value is a vector."""
+    return value.shape == (3,)
+
+
+dipole = PropertyKindRegistry.register(
+    name="dipole", validation_fn=is_vector, units="elementary_charge * bohr"
+)
+```
+
+Register it before you open the database, which keeps a table of property kinds.
+
+```{python}
+from pathlib import Path
+
+from autostorage import CalculationRow, Database, GeometryRow, ModelRow, PropertyValueRow
+
+cwd = Path(__file__).parent
+
+db_path = cwd / "09-custom-property.db"
+db_path.unlink(missing_ok=True)  # start over
+db = Database(db_path)
+session = db.session()
+
+geo = GeometryRow.from_xyz_file(cwd / "h2o.xyz", charge=0, spin=0)
+calc = CalculationRow(
+    model=ModelRow(program="orca", method="hf", basis="def2-svp"), calc_type="single_point"
+)
+```
+
+Store the dipole moment of water, which depends on how the molecule is oriented, and so belongs to this geometry.
+A plain value is taken to be in the units of the property kind, and a `pint` quantity is converted to them.
+
+```{python}
+from autogeom import ureg
+
+# From ORCA 7.0.0, for the job in the example "Logging an Energy Calculation"
+value = [0.48903514, 0.48333314, 0.49468188]  # elementary charge * bohr
+in_debye = ureg.Quantity(value, "elementary_charge * bohr").to("debye")
+
+session.add(
+    PropertyValueRow(property_kind_name="dipole", geometry=geo, calculation=calc, value=in_debye)
+)
+session.commit()
+```
+
+A value with the wrong shape is rejected.
+
+```{python}
+wrong = PropertyValueRow(property_kind_name="dipole", geometry=geo, calculation=calc, value=0.847)
+session.add(wrong)
+try:
+    session.commit()
+except ValueError as error:
+    print(error)
+    session.rollback()
+else:
+    raise AssertionError("the wrong shape was stored")
+```
+
+Find the dipole moment again, and read it in the units that you want.
+
+```{python}
+import numpy as np
+
+from autostorage import query
+
+with db.session() as new_session:
+    (stored,) = new_session.exec(query.property_values(dipole, geometry=geo))
+    magnitude = np.linalg.norm(dipole.from_native(stored.value, "debye"))
+    print(f"{magnitude:.2f} debye")
+```
+
+```{python}
+assert np.allclose(stored.value, value)
+# "Magnitude (Debye)" in ORCA 7.0.0's output file
+assert np.isclose(magnitude, 2.153004, rtol=0, atol=1e-4)
+
+session.close()
+```

@@ -1,0 +1,100 @@
+---
+title: "ORCA"
+guide-section: "User Guide"
+---
+
+# ORCA
+
+`autostorage.opi` connects the database to the ORCA Python interface (OPI): it turns a geometry into an OPI structure, and the output of a finished job into rows.
+It needs the `opi` extra (`pip install "autostorage[opi]"`), and running jobs needs ORCA 7, which is installed separately.
+
+```python
+from pathlib import Path
+
+from opi.core import Calculator
+from opi.input.simple_keywords import BasisSet, Method, Task
+
+from autostorage import Database, GeometryRow
+from autostorage.opi import output, structure
+
+geo = GeometryRow(
+    symbols=["O", "H", "H"],
+    coordinates=[[0.903, -0.057, 0.021], [1.871, -0.025, 0.054], [0.624, 0.591, 0.685]],
+)
+
+# Set up the job
+working_dir = Path("water")
+working_dir.mkdir(exist_ok=True)
+calculator = Calculator("water", working_dir=working_dir)
+calculator.structure = structure.from_geometry(geo)
+calculator.input.add_simple_keywords(Method.HF, BasisSet.STO_3G, Task.OPT)
+
+with Database("workflow.db") as db, db.session() as session:
+    calc = output.find_calculation(session, calculator.input, geometry=geo)
+    if calc is None:
+        # Run it, and store its results
+        calculator.write_and_run()
+        out = calculator.get_output()
+        out.parse()
+        calc = output.calculation(
+            session, out, geometry=geo, calc_type="optimization"
+        )
+        session.commit()
+```
+
+`output.calculation` adds the rows to the session, but doesn't commit them.
+The job can also have run earlier or elsewhere: pass `opi.output.core.Output("water", working_dir=working_dir)`, after calling its `parse()`.
+
+## What is stored
+
+- `geo` is linked to the calculation as its input. If an equal geometry is already pending or stored, the calculation is linked to that row instead.
+- An optimization also gets its final geometry, linked as the output unless it exactly equals the input. The steps in between are not kept.
+- Each of these geometries gets the energy, gradient and Hessian that ORCA reports for it. ORCA computes no gradient at the final geometry of an optimization.
+- The text of the job's `.inp` file goes in `input_provenance["input"]`, and the ORCA version in `output_provenance["program_version"]`.
+
+## Scans
+
+A relaxed scan of one distance, angle or dihedral is stored as one calculation, with an output `TrajectoryRow`:
+
+- The trajectory holds the optimized geometry of each point, with its energy, and its Hessian if the job computes one. The steps in between are not kept, and no gradients are stored.
+- Its `TrajectoryAxisRow` describes the scanned coordinate. `trajectory.values_along(0)` returns the values that the input asked for, not measured ones, so a dihedral of 180° doesn't turn into -180°.
+- `geo` is linked as the input, but gets no energy: ORCA sets the scanned coordinate to its first value before it computes anything.
+- If any point didn't converge, the whole scan raises a `ValueError`.
+
+The input has to give the coordinates as `* xyz`, as OPI does for `calculator.structure`.
+See the example "Logging a Dihedral Scan".
+
+## The model
+
+The `ModelRow` is read from the job's `.inp` file, and an equal one that is pending or stored is reused:
+
+- `method` and `basis` are the simple keywords that OPI lists as methods and basis sets. `! UHF def2-SVP` without a method is Hartree-Fock.
+- `keywords["simple"]` and `keywords["blocks"]` hold the other simple keywords and `%` blocks, such as `d4`, `tightscf` or `%scf`.
+- Settings that describe only the job are left out: the task, the optimizer, printing, cores, memory and starting orbitals. An optimization and a frequency job at the same level of theory therefore share a model.
+
+Anything that autostorage doesn't recognize is kept in `keywords`, so different models are never mixed up, but the same model written in two ways can be stored twice.
+An input without exactly one method, with several basis sets, or with a basis set given in the coordinates raises a `ValueError`.
+
+## Skipping jobs that are already stored
+
+`output.find_calculation` looks a job up before it is run, as in the example above.
+It finds a calculation that started from an equal geometry, with the same simple keywords and `%` blocks.
+Printing, cores and memory don't matter. Neither does the ORCA version: check `output_provenance["program_version"]` if it matters to you.
+The contents of files that the input names, such as starting orbitals, are not compared.
+Only calculations added by `output.calculation` are found, because they hold their input.
+
+`output.calculation` makes the same check, for the same ORCA version: converting a stored job again returns its calculation unchanged, and adds nothing.
+
+## What else to know
+
+Stationary points are not created: add a `StationaryPointRow` yourself, with the order that you expect.
+
+A job that failed, didn't converge, has ghost atoms, or wasn't started from `geo` raises a `ValueError`.
+NEB, IRC, GOAT and `ScanTS` jobs, and scans of several coordinates, are not supported.
+The examples "Logging a Conformer Search", "Logging a Reaction Path" and "Logging a Reaction Step" build the rows of GOAT, NEB and IRC jobs themselves.
+
+## Structures
+
+`structure.geometry` turns any OPI structure into a geometry row, and adds it to the session unless an equal one is already pending or stored.
+Geometries are equal only if their coordinates are exactly the same.
+ORCA rounds coordinates, so a structure read from its output rarely equals the geometry that the job started from.

@@ -1,0 +1,98 @@
+---
+title: "Queries"
+guide-section: "User Guide"
+---
+
+# Queries
+
+The functions in `autostorage.query` build statements for common questions.
+Run them with `session.exec(...)`:
+
+| function | selects |
+|---|---|
+| `stationary_points` | stationary points, by identity, level of theory, calculation type, order, or whether they react |
+| `calculations` | calculations, by input geometry, level of theory, or type |
+| `property_values` | energies, gradients, Hessians, ..., by kind, geometry, or level of theory |
+| `steps` | reaction steps that involve a stationary point or an identity |
+| `identities` | the identities in the database, such as its species |
+| `model_by_hash` | models with a given hash (see [Model hashes](05-model-hashes.qmd)) |
+
+Filters are optional, and several filters combine with AND.
+The result is an ordinary SQLModel statement, so you can add `.where(...)`, `.order_by(...)` or `.limit(...)`.
+
+## Is this already done?
+
+Geometries and models don't have to be stored to be looked up:
+
+```python
+from autostorage import Database, GeometryRow, Model, ModelRow, query
+from autogeom import Geometry
+
+geo = Geometry(
+    symbols=["O", "H", "H"],
+    coordinates=[[0, 0, 0], [0, 0.76, 0.59], [0, -0.76, 0.59]],
+    charge=0,
+    spin=0,
+)
+model = Model(program="orca", method="hf", basis="sto-3g")
+
+with Database(":memory:") as db, db.session() as session:
+    stmt = query.calculations(geometry=geo, level=model, calc_type="opt")
+    if session.exec(stmt).first() is None:
+        # Run it, then store it with rows that are shared with other calculations
+        geo_row = GeometryRow.get_or_create(session, geo)
+        model_row = ModelRow.get_or_create(session, model)
+```
+
+`geometry` is the calculation's input, and matches only if it is exactly equal.
+`get_or_create` returns an equal row that is pending or stored, or adds a new one without flushing it.
+
+## Levels of theory
+
+`level` matches the program, method, basis and keywords, but not the program version.
+For `stationary_points`, it is the level of the calculation that found the point.
+Energies at another level, such as single points on optimized geometries, are found with `property_values`.
+
+## The lowest-energy conformer
+
+Property values are stored compressed, so a statement can't compare or sort them.
+Load the energies of all conformers with one query, then compare them in Python:
+
+```python
+from autostorage import Database, Model, query, rdkit_inchi
+
+level = Model(program="orca", method="hf", basis="sto-3g")
+
+with Database(":memory:") as db, db.session() as session:
+    stmt = query.stationary_points(identity=(rdkit_inchi, "InChI=1S/H2O/h1H2"), order=0)
+    geos = [point.geometry for point in session.exec(stmt)]
+    stmt = query.property_values("energy", geometry=geos, level=level)
+    energies = session.exec(stmt).all()
+    lowest = min(energies, key=lambda energy: float(energy.value), default=None)
+    if lowest is not None:
+        print(lowest.geometry, float(lowest.value))
+```
+
+## Species and reactions
+
+List the species in a database, a page at a time, and the reactions of each:
+
+```python
+from sqlmodel import col
+
+from autostorage import Database, IdentityRow, query, rdkit_smiles
+
+with Database(":memory:") as db, db.session() as session:
+    stmt = query.identities(rdkit_smiles, order=0)
+    for species in session.exec(stmt.order_by(col(IdentityRow.value)).limit(50)):
+        minima = session.exec(query.stationary_points(identity=species, order=0)).all()
+        steps = session.exec(query.steps(identity=species)).all()
+        print(species.value, len(minima), len(steps))
+
+    # Minima that have no SMILES, and so aren't in the list
+    stmt = query.stationary_points(unidentified_by=rdkit_smiles, order=0)
+    unidentified = session.exec(stmt).all()
+```
+
+`stationary_points` and `identities` leave out pseudo stationary points unless given `include_pseudo=True`.
+`steps` always includes steps between pseudo points, so that no stored reaction is hidden.
