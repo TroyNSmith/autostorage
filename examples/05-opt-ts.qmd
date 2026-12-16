@@ -1,0 +1,100 @@
+---
+title: "Logging a Saddle Point Optimization"
+guide-section: "Examples"
+---
+
+A saddle point is a stationary point of order 1, which its Hessian confirms with one negative eigenvalue.
+
+```{python}
+from pathlib import Path
+
+from autostorage import Database, GeometryRow
+
+cwd = Path(__file__).parent
+
+db_path = cwd / "05-opt-ts.db"
+db_path.unlink(missing_ok=True)  # start over
+db = Database(db_path)
+session = db.session()
+
+guess = GeometryRow.from_xyz_file(cwd / "hcn-hnc-guess.xyz", charge=0, spin=0)
+```
+
+Optimize the saddle point between HCN and HNC, and compute its Hessian in the same job.
+The output files are kept next to the example, so it also works without ORCA.
+To run ORCA yourself, delete the folder `05-opt-ts`.
+
+```{python}
+from opi.core import Calculator
+from opi.input.blocks import BlockGeom
+
+from autostorage.opi import output, structure
+
+# Resources for ORCA, which can use more memory than it is told: give it 3/4 of the allocation
+NCORES = 1  # more cores don't speed up a job this small
+MEMORY = 1000  # allocated per core, in MB
+ORCA_MEMORY = int(0.75 * MEMORY * 1e6 / 2**20)  # MiB
+
+out_dir = cwd / "05-opt-ts"
+out_dir.mkdir(exist_ok=True)
+
+calc = Calculator(basename="optts", working_dir=out_dir, version_check=False)
+calc.structure = structure.from_geometry(guess)
+calc.input.add_simple_keywords("hf", "def2-svp", "tightscf", "optts", "freq")
+calc.input.add_blocks(BlockGeom(calc_hess=True))
+calc.input.ncores = NCORES
+calc.input.memory = ORCA_MEMORY
+
+out = calc.get_output()
+if not out.terminated_normally():
+    calc.write_and_run()
+out.parse()
+row = output.calculation(session, out, geometry=guess, calc_type="saddle_point_optimization")
+```
+
+Add the stationary point with the order that you expect.
+
+```{python}
+from autostorage import StationaryPointRow
+
+(saddle_geo,) = [link.geometry for link in row.geometry_links if link.role == "output"]
+point = StationaryPointRow(geometry=saddle_geo, calculation=row, order=1)
+session.add(point)
+session.commit()
+
+print("Validated by its Hessian:", point.is_validated)
+```
+
+Queries select saddle points by their order.
+InChI and SMILES describe minima, so a saddle point doesn't get them.
+The identities that need a graph are missing too, because its breaking and forming bonds can't be read from the geometry.
+
+```{python}
+from autostorage import query
+
+with db.session() as new_session:
+    (stored,) = new_session.exec(query.stationary_points(order=1))
+    for link in stored.identity_links:
+        print(link.identity.algorithm_name, link.identity.value)
+```
+
+```{python}
+import numpy as np
+
+with db.session() as new_session:
+    (stored,) = new_session.exec(query.stationary_points(order=1))
+    assert stored.is_validated
+    assert new_session.exec(query.stationary_points(order=0)).all() == []
+    assert {link.identity.algorithm_name for link in stored.identity_links} == {"hill_formula"}
+
+    # "FINAL SINGLE POINT ENERGY" at the end of ORCA 7.0.0's output file
+    energy_tolerance = 1e-6  # Hartree; the optimizer's convergence
+    (energy,) = new_session.exec(query.property_values("energy", geometry=stored.geometry))
+    assert np.isclose(energy.value, -92.721400659, rtol=0, atol=energy_tolerance)
+
+    # The kept output files are from this input
+    found = output.find_calculation(new_session, calc.input, geometry=guess)
+    assert found is stored.calculation
+
+session.close()
+```
