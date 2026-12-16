@@ -9,8 +9,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - `output.calculation` adds a finished single point, gradient, Hessian or optimization job to a session, as a `CalculationRow` with its geometries, energies, gradients, Hessians, input text and ORCA version. The `ModelRow` is read from the job's input file. A job that is already stored isn't added again.
   - `output.find_calculation` looks a job up by its input and starting geometry, to skip running it again.
   - `structure.from_geometry` converts a geometry to an OPI structure, and `structure.geometry` converts one back, reusing an equal geometry row.
+- **More queries in `autostorage.query`**: `stationary_points`, `calculations`, `property_values`, `steps` and `identities` build statements with optional filters, such as an identity or a level of theory (equal `exact_hash`). Geometries and models can be looked up without storing them. See the new "Queries" page of the user guide.
+- `GeometryRow.get_or_create` and `ModelRow.get_or_create` return an equal row that is pending or stored, or add a new one, as `StageRow.get_or_create` does. `GeometryRow.find` only looks.
 
 ### Removed
+- **`query.stationary_point_by_identity`**: use `query.stationary_points(identity=(algorithm, value))`.
 - **`examples/scan.py`, `examples/stationary.py` and `examples/transition.py`**, in favor of `examples/*.qmd`, which the tests run.
 
 ## [0.0.28] - 2026-12-09

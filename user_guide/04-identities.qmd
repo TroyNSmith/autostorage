@@ -31,13 +31,13 @@ Stationary points with the same value share one `IdentityRow`.
 Stereoisomers such as cis- and trans-1,2-difluoroethene therefore share one `rdkit_inchi_conn` identity but have different `rdkit_inchi` identities.
 If an algorithm fails for a geometry (for example, InChI for a metal complex), an `IdentityGenerationWarning` is issued and that identity is skipped.
 
-Look stationary points up by identity with `query.stationary_point_by_identity`:
+Look stationary points up by identity with `query.stationary_points` (see [Queries](07-queries.qmd)):
 
 ```python
 from autostorage import Database, query, rdkit_inchi
 
 with Database(":memory:") as db, db.session() as session:
-    stmt = query.stationary_point_by_identity(rdkit_inchi, "InChI=1S/H2O/h1H2")
+    stmt = query.stationary_points(identity=(rdkit_inchi, "InChI=1S/H2O/h1H2"))
     waters = session.exec(stmt).all()
 ```
 

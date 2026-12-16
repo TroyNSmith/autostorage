@@ -9,7 +9,7 @@ from opi.input.structures import Structure
 from opi.output.core import Output
 from opi.output.grepper.recipes import has_geometry_optimization
 from opi.output.models.json.property.properties.geometries import Geometries
-from sqlmodel import Session, col, select
+from sqlmodel import Session
 
 from ..models import (
     CalculationGeometryLink,
@@ -19,8 +19,8 @@ from ..models import (
     PropertyValueRow,
 )
 from ..types import Role
-from ._geometry import find, get_or_create, to_row
 from ._input import OrcaInput
+from .structure import to_row
 
 __all__ = ["calculation", "find_calculation"]
 
@@ -76,12 +76,12 @@ def calculation(
             return stored
     final = to_row(_structure(out, -1)) if len(results) > 1 else None
 
-    input_row = get_or_create(session, geometry)
+    input_row = GeometryRow.get_or_create(session, geometry)
     input_values = _property_values(results[0])
     links = [CalculationGeometryLink(geometry=input_row, role=Role.INPUT)]
     values = [(input_row, input_values)]
     if final is not None:
-        output_row = get_or_create(session, final)
+        output_row = GeometryRow.get_or_create(session, final)
         output_values = _property_values(results[-1])
         if output_row is input_row:
             # A calculation links a geometry only once, so it stays the input
@@ -91,7 +91,7 @@ def calculation(
             values.append((output_row, output_values))
 
     calc = CalculationRow(
-        model=_get_or_create_model(session, model),
+        model=ModelRow.get_or_create(session, model),
         calc_type=calc_type,
         input_provenance={"input": input_text},
         output_provenance={"program_version": version},
@@ -138,7 +138,7 @@ def _same_jobs(
 ) -> Iterator[CalculationRow]:
     """Yield the pending and stored calculations with the same start and settings."""
     with session.no_autoflush:
-        row = find(session, geometry)
+        row = GeometryRow.find(session, geometry)
         links = [] if row is None else list(row.calculation_links)
         calcs = [link.calculation for link in links if link.role == Role.INPUT]
     settings = orca_input.job_settings()
@@ -193,35 +193,6 @@ def _version(out: Output) -> str | None:
     parsed = out.results_properties
     status = None if parsed is None else parsed.calculation_status
     return None if status is None else status.version
-
-
-def _get_or_create_model(session: Session, model: ModelRow) -> ModelRow:
-    """Return an equal pending or stored model, or add `model`."""
-    with session.no_autoflush:
-        stmt = select(ModelRow).where(
-            col(ModelRow.program) == model.program,
-            col(ModelRow.program_version) == model.program_version,
-            col(ModelRow.method) == model.method,
-            col(ModelRow.basis) == model.basis,
-        )
-        stored = [row for row in session.exec(stmt) if row not in session.deleted]
-    pending = [row for row in session.new if isinstance(row, ModelRow)]
-    for row in pending + stored:
-        if _model_key(row) == _model_key(model):
-            return row
-    session.add(model)
-    return model
-
-
-def _model_key(model: ModelRow) -> tuple[object, ...]:
-    """Return everything that makes two models equal."""
-    return (
-        model.program,
-        model.program_version,
-        model.method,
-        model.basis,
-        model.keywords or {},
-    )
 
 
 def _check_start(out: Output, geometry: Geometry) -> None:
