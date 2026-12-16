@@ -55,3 +55,7 @@ uv.lock
 !/examples/*/**/*.inp
 !/examples/*/**/*.out
 !/examples/*/**/*.property.json
+!/examples/*/**/goat.finalensemble.xyz
+!/examples/*/**/*_MEP_trj.xyz
+!/examples/*/**/*_IRC_[BF]_trj.xyz
+/examples/*/**/*.goat.*

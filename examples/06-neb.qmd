@@ -1,0 +1,154 @@
+---
+title: "Logging a Reaction Path"
+guide-section: "Examples"
+---
+
+A nudged elastic band (NEB) job starts from two geometries, and optimizes a path between them.
+`autostorage.opi` doesn't convert these jobs, so this example builds the rows itself.
+
+```{python}
+from pathlib import Path
+
+from autostorage import Database, GeometryRow
+
+cwd = Path(__file__).parent
+
+db_path = cwd / "06-neb.db"
+db_path.unlink(missing_ok=True)  # start over
+db = Database(db_path)
+session = db.session()
+
+hcn = GeometryRow.from_xyz_file(cwd / "hcn.xyz", charge=0, spin=0)
+hnc = GeometryRow.from_xyz_file(cwd / "hnc.xyz", charge=0, spin=0)
+```
+
+Find the path from HCN to HNC, with a climbing image (NEB-CI) that moves to its highest point.
+The output files are kept next to the example, so it also works without ORCA.
+To run ORCA yourself, delete the folder `06-neb`.
+
+```{python}
+from opi.core import Calculator
+from opi.input.blocks import BlockNeb
+
+from autostorage.opi import output, structure
+
+# Resources for ORCA, which can use more memory than it is told: give it 3/4 of the allocation
+NCORES = 4  # ORCA runs the images side by side
+MEMORY = 1000  # allocated per core, in MB
+ORCA_MEMORY = int(0.75 * MEMORY * 1e6 / 2**20)  # MiB
+
+out_dir = cwd / "06-neb"
+out_dir.mkdir(exist_ok=True)
+
+calc = Calculator(basename="neb", working_dir=out_dir, version_check=False)
+calc.structure = structure.from_geometry(hcn)
+calc.input.add_simple_keywords("hf", "def2-svp", "neb-ci")
+calc.input.add_blocks(BlockNeb(neb_end_xyzfile="end.xyz", nimages=8))
+calc.input.ncores = NCORES
+calc.input.memory = ORCA_MEMORY
+
+out = calc.get_output()
+if not out.terminated_normally():
+    (out_dir / "end.xyz").write_text(hnc.xyz_block())
+    calc.write_and_run()
+out.parse()
+version = out.results_properties.calculation_status.version
+```
+
+ORCA writes the final path to one file, with the energy of each image in its comment line.
+
+```{python}
+import autogeom
+
+path_file = out_dir / "neb_MEP_trj.xyz"
+images = autogeom.from_xyz_trajectory_file(path_file, charge=0, spin=0)
+comments = autogeom.xyz_trajectory_comments(path_file.read_text())
+energies = [float(comment.split()[-1]) for comment in comments]
+```
+
+Store the job as one calculation, with both starting geometries as inputs.
+The path is an output trajectory, which keeps the images in order.
+
+```{python}
+from autostorage import (
+    CalculationGeometryLink,
+    CalculationRow,
+    CalculationTrajectoryLink,
+    GeometryTrajectoryLink,
+    ModelRow,
+    PropertyValueRow,
+    Role,
+    TrajectoryRow,
+)
+
+rows = [GeometryRow.get_or_create(session, image) for image in images]
+path = TrajectoryRow(
+    geometry_links=[GeometryTrajectoryLink(geometry=row, index=[i]) for i, row in enumerate(rows)]
+)
+neb = CalculationRow(
+    model=ModelRow(program="orca", program_version=version, method="hf", basis="def2-svp"),
+    calc_type="neb",
+    input_provenance={"input": out.get_file(".inp").read_text()},
+    output_provenance={"program_version": version},
+    geometry_links=[CalculationGeometryLink(geometry=geo, role=Role.INPUT) for geo in (hcn, hnc)],
+    trajectory_links=[CalculationTrajectoryLink(trajectory=path, role=Role.OUTPUT)],
+    properties=[
+        PropertyValueRow(property_kind_name="energy", geometry=row, value=energy)
+        for row, energy in zip(rows, energies, strict=True)
+    ],
+)
+session.add(neb)
+```
+
+The highest image is close to the saddle point, but it isn't optimized to one.
+Store it as a pseudo stationary point: it is not validated, and queries leave it out by default.
+
+```{python}
+from autostorage import StationaryPointRow
+
+highest = rows[energies.index(max(energies))]
+session.add(StationaryPointRow(geometry=highest, calculation=neb, order=1, is_pseudo=True))
+session.commit()
+```
+
+Read the energies along the path back from the database.
+
+```{python}
+from autostorage import energy_property_kind, query
+
+with db.session() as new_session:
+    stored = new_session.get(CalculationRow, neb.id)
+    (link,) = stored.trajectory_links
+    geometries = link.trajectory.geometries_along(0)
+    energy_of = {prop.geometry_id: prop.value for prop in stored.properties}
+    profile = [energy_of[geo.id] - energy_of[geometries[0].id] for geo in geometries]
+    profile = energy_property_kind.from_native(profile, "kcal/mol").ravel()
+
+    print("Image  Energy (kcal/mol)")
+    for image, energy in enumerate(profile):
+        print(f"{image:5}  {energy:17.2f}")
+```
+
+```{python}
+import numpy as np
+
+with db.session() as new_session:
+    stored = new_session.get(CalculationRow, neb.id)
+    assert [link.role for link in stored.geometry_links] == ["input", "input"]
+
+    # The climbing image and the last image, from "PATH SUMMARY" in ORCA 7.0.0's output file
+    energy_tolerance = 0.01  # kcal/mol; the digits of the summary
+    assert len(profile) == 10
+    assert np.isclose(profile.max(), 50.19, rtol=0, atol=energy_tolerance)
+    assert np.isclose(profile[-1], 9.77, rtol=0, atol=energy_tolerance)
+
+    assert new_session.exec(query.stationary_points(order=1)).all() == []
+    (guess,) = new_session.exec(query.stationary_points(order=1, include_pseudo=True))
+    assert not guess.is_validated
+    assert energy_of[guess.geometry_id] == max(energies)
+
+    # The kept output files are from this input
+    assert output.find_calculation(new_session, calc.input, geometry=hcn) is stored
+
+session.close()
+```

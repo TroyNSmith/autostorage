@@ -103,6 +103,7 @@ db.close()
 
 Algorithm names must be unique: registering a name twice raises a `ValueError`.
 `IdentityAlgorithmRegistry.get(name)` returns a registered algorithm, and `IdentityAlgorithmRegistry.algorithms` lists them all.
+See the example "Registering an Identity Algorithm" for conformers grouped by a dihedral angle.
 
 ## Results
 

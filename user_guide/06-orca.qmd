@@ -91,6 +91,7 @@ Stationary points are not created: add a `StationaryPointRow` yourself, with the
 
 A job that failed, didn't converge, has ghost atoms, or wasn't started from `geo` raises a `ValueError`.
 NEB, IRC, GOAT and `ScanTS` jobs, and scans of several coordinates, are not supported.
+The examples "Logging a Conformer Search", "Logging a Reaction Path" and "Logging a Reaction Step" build the rows of GOAT, NEB and IRC jobs themselves.
 
 ## Structures
 

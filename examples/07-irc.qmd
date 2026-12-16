@@ -1,0 +1,208 @@
+---
+title: "Logging a Reaction Step"
+guide-section: "Examples"
+---
+
+An intrinsic reaction coordinate (IRC) job follows the path down both sides of a saddle point, and shows which minima it connects.
+This example stores the saddle point, the minima, and the reaction step between them, with the IRC as its validation.
+
+```{python}
+from pathlib import Path
+
+from autostorage import Database, GeometryRow
+
+cwd = Path(__file__).parent
+
+db_path = cwd / "07-irc.db"
+db_path.unlink(missing_ok=True)  # start over
+db = Database(db_path)
+session = db.session()
+
+guess = GeometryRow.from_xyz_file(cwd / "hcn-hnc-guess.xyz", charge=0, spin=0)
+```
+
+The example runs four ORCA jobs at one level of theory.
+The output files are kept next to the example, so it also works without ORCA.
+To run ORCA yourself, delete the folder `07-irc`.
+
+```{python}
+from opi.core import Calculator
+from opi.input.blocks import BlockGeom, BlockIrc
+
+from autostorage.opi import output, structure
+
+# Resources for ORCA, which can use more memory than it is told: give it 3/4 of the allocation
+NCORES = 1  # more cores don't speed up jobs this small
+MEMORY = 1000  # allocated per core, in MB
+ORCA_MEMORY = int(0.75 * MEMORY * 1e6 / 2**20)  # MiB
+
+
+def run(geometry, name, *keywords, block=None):
+    """Run an ORCA job on a geometry, and return its input and parsed output."""
+    out_dir = cwd / "07-irc" / name
+    out_dir.mkdir(parents=True, exist_ok=True)
+    calc = Calculator(basename=name, working_dir=out_dir, version_check=False)
+    calc.structure = structure.from_geometry(geometry)
+    calc.input.add_simple_keywords("hf", "def2-svp", "tightscf", *keywords)
+    if block is not None:
+        calc.input.add_blocks(block)
+    calc.input.ncores = NCORES
+    calc.input.memory = ORCA_MEMORY
+    out = calc.get_output()
+    if not out.terminated_normally():
+        calc.write_and_run()
+    # OPI rejects ORCA's thermochemistry of a linear molecule, which isn't needed here
+    out.parse(strict=False)
+    return calc.input, out
+
+
+def optimize(geometry, name, task, order, block=None):
+    """Optimize a stationary point, and store it with its Hessian."""
+    _, out = run(geometry, name, task, "freq", block=block)
+    calc = output.calculation(session, out, geometry=geometry, calc_type="optimization")
+    final = calc.geometry_links[-1].geometry
+    point = StationaryPointRow(geometry=final, calculation=calc, order=order)
+    session.add(point)
+    return point
+```
+
+Optimize the saddle point between HCN and HNC, and run the IRC from it.
+
+```{python}
+from autostorage import StationaryPointRow
+
+saddle = optimize(guess, "saddle", "optts", order=1, block=BlockGeom(calc_hess=True))
+irc_input, irc_out = run(
+    saddle.geometry, "irc", "irc", block=BlockIrc(inithess="calc_anfreq", maxiter=60)
+)
+```
+
+`autostorage.opi` doesn't convert IRC jobs, so build the calculation yourself.
+Each side of the saddle point is an output trajectory, with the energies of its points.
+
+```{python}
+import autogeom
+
+from autostorage import (
+    CalculationGeometryLink,
+    CalculationRow,
+    CalculationTrajectoryLink,
+    GeometryTrajectoryLink,
+    PropertyValueRow,
+    Role,
+    TrajectoryRow,
+)
+
+irc = CalculationRow(
+    model=saddle.calculation.model,  # the same level of theory
+    calc_type="irc",
+    input_provenance={"input": irc_out.get_file(".inp").read_text()},
+    output_provenance=saddle.calculation.output_provenance,  # the same ORCA version
+    geometry_links=[CalculationGeometryLink(geometry=saddle.geometry, role=Role.INPUT)],
+)
+session.add(irc)
+
+ends = []
+for side in ("F", "B"):  # forward and backward
+    path_file = cwd / "07-irc" / "irc" / f"irc_IRC_{side}_trj.xyz"
+    path = autogeom.from_xyz_trajectory_file(path_file, charge=0, spin=0)
+    comments = autogeom.xyz_trajectory_comments(path_file.read_text())
+    trajectory = TrajectoryRow()
+    irc.trajectory_links.append(
+        CalculationTrajectoryLink(trajectory=trajectory, role=Role.OUTPUT)
+    )
+    for i, (geo, comment) in enumerate(zip(path, comments, strict=True)):
+        row = GeometryRow.get_or_create(session, geo)
+        trajectory.geometry_links.append(GeometryTrajectoryLink(geometry=row, index=[i]))
+        energy = float(comment.split()[-1])
+        irc.properties.append(
+            PropertyValueRow(property_kind_name="energy", geometry=row, value=energy)
+        )
+    ends.append(row)
+```
+
+Optimize the minimum at each end.
+
+```{python}
+minima = [
+    optimize(end, f"minimum-{i}", "opt", order=0) for i, end in enumerate(ends, start=1)
+]
+```
+
+A step connects two stages through a transition state stage.
+Each stage here has one stationary point. A stage for two separate reactants would have two.
+
+```{python}
+from autostorage import StageRow, StepRow, ValidationRow
+
+stages = [StageRow.from_points([point]) for point in minima]
+step = StepRow(
+    stage1=stages[0],
+    stage2=stages[1],
+    stage_ts=StageRow.from_points([saddle], is_ts=True),
+)
+session.add(step)
+session.add(ValidationRow(calculation=irc, step=step, method="irc"))
+session.commit()
+```
+
+Find the step from the InChI of HCN, and read its energies.
+
+```{python}
+from autostorage import energy_property_kind, query, rdkit_inchi, rdkit_smiles
+
+HCN = "InChI=1S/CHN/c1-2/h1H"
+
+
+def name(point):
+    """SMILES of a stationary point, or its order if it has none."""
+    values = {link.identity.algorithm_name: link.identity.value for link in point.identity_links}
+    return values.get(rdkit_smiles.name, f"order {point.order}")
+
+
+with db.session() as new_session:
+    (stored,) = new_session.exec(query.steps(identity=(rdkit_inchi, HCN)))
+    energies = {}
+    for stage in (stored.stage1, stored.stage_ts, stored.stage2):
+        (point,) = stage.stationaries
+        stmt = query.property_values(
+            "energy", geometry=point.geometry, level=point.calculation.model
+        )
+        energies[name(point)] = float(new_session.exec(stmt).first().value)
+
+    for label, energy in energies.items():
+        relative = energy_property_kind.from_native(energy - min(energies.values()), "kcal/mol")
+        print(f"{label:8}  {float(relative):6.2f} kcal/mol")
+```
+
+```{python}
+with db.session() as new_session:
+    (stored,) = new_session.exec(query.steps(identity=(rdkit_inchi, HCN)))
+    points = [stage.stationaries[0] for stage in (stored.stage1, stored.stage_ts, stored.stage2)]
+    assert all(point.is_validated for point in points)
+    assert points[1].order == 1
+
+    # The IRC connects HCN and HNC, and falls from the saddle point to a minimum on each side
+    inchis = {
+        link.identity.value
+        for point in points
+        for link in point.identity_links
+        if link.identity.algorithm_name == rdkit_inchi.name
+    }
+    assert inchis == {HCN, "InChI=1S/CHN/c1-2/h2H"}
+    (validation,) = stored.validations
+    energy_of = {prop.geometry_id: float(prop.value) for prop in validation.calculation.properties}
+    assert len(validation.calculation.trajectory_links) == 2
+    for link in validation.calculation.trajectory_links:
+        path = [energy_of[geo.id] for geo in link.trajectory.geometries_along(0)]
+        # Not every step goes down: ORCA overshoots once on the HCN side
+        assert (path[0], path[-1]) == (max(path), min(path))
+
+    # All jobs are at one level of theory, and the kept output files are from these inputs
+    calculations = new_session.exec(query.calculations(level=points[0].calculation.model)).all()
+    assert len(calculations) == 4
+    found = output.find_calculation(new_session, irc_input, geometry=saddle.geometry)
+    assert found is validation.calculation
+
+session.close()
+```
