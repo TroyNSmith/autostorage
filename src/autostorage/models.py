@@ -13,6 +13,7 @@ import py3Dmol
 from autogeom import Geometry, angle, dihedral, distance, ureg
 from autogeom.types import FloatArray, Len, Shape, Units
 from protomol import AnyGraph, from_json, relabel, reverse
+from pydantic import BaseModel
 from sqlalchemy import inspect
 from sqlalchemy.ext.mutable import MutableDict
 from sqlalchemy.orm.attributes import flag_dirty
@@ -61,6 +62,16 @@ def _fk_field(
         index=index,
         primary_key=primary_key,
     )
+
+
+def _fields(obj: BaseModel, domain: type[BaseModel]) -> dict[str, Any]:
+    """Return the values of the fields that `obj` has from its `domain` class."""
+    return {name: getattr(obj, name) for name in domain.model_fields}
+
+
+def _model_key(model: Model) -> dict[str, Any]:
+    """Return everything that makes two models equal."""
+    return {**_fields(model, Model), "keywords": dict(model.keywords or {})}
 
 
 def _link_fk_field(target: str) -> Any:  # noqa: ANN401
@@ -336,6 +347,34 @@ class GeometryRow(SQLModel, Geometry, table=True):
         back_populates="geometry", cascade_delete=True
     )
 
+    @classmethod
+    def find(cls, session: Session, geo: Geometry) -> Self | None:
+        """Return the pending or stored row that equals `geo` (same hash), if any.
+
+        Nothing is added or flushed.
+        """
+        if isinstance(geo, cls) and geo in session and geo not in session.deleted:
+            return geo
+        value = geometry_hash(geo)
+        for obj in session.new:
+            if isinstance(obj, cls) and geometry_hash(obj) == value:
+                return obj
+        with session.no_autoflush:
+            row = session.exec(select(cls).where(col(cls.hash) == value)).first()
+        return None if row in session.deleted else row
+
+    @classmethod
+    def get_or_create(cls, session: Session, geo: Geometry) -> Self:
+        """Return the pending or stored row that equals `geo`, or add a new one.
+
+        The new row is `geo` itself if it is a row. Nothing is flushed.
+        """
+        row = cls.find(session, geo)
+        if row is None:
+            row = geo if isinstance(geo, cls) else cls(**_fields(geo, Geometry))
+            session.add(row)
+        return row
+
     def relabel_atoms(self, indices: Sequence[int]) -> Self:
         """Return a reordered copy of this geometry as a new, unsaved row.
 
@@ -343,9 +382,7 @@ class GeometryRow(SQLModel, Geometry, table=True):
         no relationships, so that it can be added to a session as a new row.
         """
         relabeled = super().relabel_atoms(indices)
-        return type(self)(
-            **{name: getattr(relabeled, name) for name in Geometry.model_fields}
-        )
+        return type(self)(**_fields(relabeled, Geometry))
 
 
 class TrajectoryAxisRow(SQLModel, table=True):
@@ -599,6 +636,30 @@ class ModelRow(SQLModel, Model, table=True):
     hash_links: list["ModelHashLink"] = Relationship(
         back_populates="model", cascade_delete=True
     )
+
+    @classmethod
+    def get_or_create(cls, session: Session, model: Model) -> Self:
+        """Return the pending or stored row that equals `model`, or add a new one.
+
+        Every field must be equal, including the program version. The new row is
+        `model` itself if it is a row. Nothing is flushed.
+        """
+        fields = _model_key(model)
+        with session.no_autoflush:
+            stmt = select(cls).where(
+                col(cls.program) == model.program,
+                col(cls.program_version) == model.program_version,
+                col(cls.method) == model.method,
+                col(cls.basis) == model.basis,
+            )
+            stored = [row for row in session.exec(stmt) if row not in session.deleted]
+        pending = [row for row in session.new if isinstance(row, cls)]
+        for row in pending + stored:
+            if _model_key(row) == fields:
+                return row
+        row = model if isinstance(model, cls) else cls(**fields)
+        session.add(row)
+        return row
 
 
 class CalculationRow(SQLModel, Calculation, table=True):

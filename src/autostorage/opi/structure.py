@@ -1,11 +1,10 @@
 """Conversions between geometries and OPI structures."""
 
 from autogeom import Geometry
-from opi.input.structures import Atom, Structure
+from opi.input.structures import Atom, GhostAtom, Structure
 from sqlmodel import Session
 
 from ..models import GeometryRow
-from ._geometry import get_or_create, to_row
 
 __all__ = ["from_geometry", "geometry"]
 
@@ -42,4 +41,29 @@ def geometry(session: Session, structure: Structure) -> GeometryRow:
             potentials, which a geometry can't represent, or if its charge or
             multiplicity is unknown (`None`).
     """
-    return get_or_create(session, to_row(structure))
+    return GeometryRow.get_or_create(session, to_row(structure))
+
+
+def to_row(structure: Structure) -> GeometryRow:
+    """Convert an OPI structure to a new geometry row, outside any session.
+
+    Raises:
+        ValueError: If a geometry can't represent the structure.
+    """
+    if structure.charge is None or structure.multiplicity is None:
+        msg = "The structure's charge or multiplicity is unknown: set both first."
+        raise ValueError(msg)
+    symbols: list[str] = []
+    coordinates: list[list[float]] = []
+    for atom in structure.atoms:
+        if not isinstance(atom, Atom) or isinstance(atom, GhostAtom):
+            msg = f"A geometry can't represent a {type(atom).__name__}."
+            raise ValueError(msg)  # noqa: TRY004
+        symbols.append(atom.element.value)
+        coordinates.append(atom.coordinates.to_list())
+    return GeometryRow(
+        symbols=symbols,
+        coordinates=coordinates,
+        charge=structure.charge,
+        spin=structure.multiplicity - 1,
+    )
