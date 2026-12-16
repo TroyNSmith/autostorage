@@ -5,7 +5,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 ### Added
-- **`autostorage.opi`**, for the ORCA Python interface, with the new optional dependency `autostorage[opi]` (`orca-pi>=3.0.0,<4`): `structure.from_geometry` and `structure.geometry` convert between geometries and OPI structures, and `output.calculation` builds a `CalculationRow` with its geometries, energies, gradients, Hessian and input text from a finished job. `autostorage` itself doesn't import it.
+- **`autostorage.opi`**, for the ORCA Python interface, with the new optional dependency `autostorage[opi]` (`orca-pi>=3.0.0,<4`). `autostorage` itself doesn't import it.
+  - `output.calculation` adds a finished single point, gradient, Hessian or optimization job to a session, as a `CalculationRow` with its geometries, energies, gradients, Hessians, input text and ORCA version.
+  - `structure.from_geometry` converts a geometry to an OPI structure, and `structure.geometry` converts one back, reusing an equal geometry row.
 
 ### Removed
 - **`examples/scan.py`, `examples/stationary.py` and `examples/transition.py`**, in favor of `examples/*.qmd`, which the tests run.

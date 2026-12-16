@@ -3,24 +3,29 @@ title: "Logging an Energy Calculation"
 guide-section: "Examples"
 ---
 
+Read a geometry, and open a session on a new database.
+The model says how the energy will be computed.
+
 ```{python}
 from pathlib import Path
 
-from autostorage import Database, GeometryRow
+from autostorage import Database, GeometryRow, ModelRow
 
 cwd = Path(__file__).parent
 
-# Connect to the database
 db = Database(cwd / "energy.db")
-# Create a new GeometryRow from a .xyz file
+session = db.session()
+
 geo = GeometryRow.from_xyz_file(cwd / "h2o.xyz", charge=0, spin=0)
-geo
+model = ModelRow(program="orca", method="hf", basis="def2-svp")
 ```
+
+Run ORCA through OPI.
 
 ```{python}
 from opi.core import Calculator
 
-from autostorage.opi import structure
+from autostorage.opi import output, structure
 
 out_dir = cwd / "01-scf"
 out_dir.mkdir(exist_ok=True)
@@ -28,18 +33,43 @@ out_dir.mkdir(exist_ok=True)
 calc = Calculator(basename="scf", working_dir=out_dir)
 calc.structure = structure.from_geometry(geo)
 calc.input.add_simple_keywords("hf", "def2-svp")
-calc.input.ncores = 2
-calc.input.memory = int(8.0 * 953.674 * 0.75)
+calc.write_and_run()
 
-calc.write_input()
-calc.run()
+out = calc.get_output()
+out.parse()
+```
 
-output = calc.get_output()
-if not output.terminated_normally():
-    msg = f"ORCA calculation failed, see output file: {output.get_outfile()}"
-    raise RuntimeError(msg)
+Convert the output to rows, and commit them.
 
-output.parse()
+```{python}
+row = output.calculation(
+    session, out, model=model, geometry=geo, calc_type="single_point"
+)
+session.commit()
+```
 
-output.get_final_energy()
+The energy is now stored with its geometry, the model, and the input that ORCA ran.
+
+```{python}
+import numpy as np
+
+from autostorage import CalculationRow
+
+with db.session() as new_session:
+    stored = new_session.get(CalculationRow, row.id)
+    (energy,) = stored.properties
+    print(energy.property_kind_name, float(energy.value))
+
+    assert energy.property_kind_name == "energy"
+    # "FINAL SINGLE POINT ENERGY" in ORCA 7.0.0's output file
+    assert np.isclose(energy.value, -75.960124442109, rtol=0, atol=1e-6)
+    (link,) = stored.geometry_links
+    assert link.role == "input"
+    assert link.geometry is energy.geometry
+    # The coordinates from the file, not ORCA's rounded copy
+    assert np.array_equal(link.geometry.coordinates, geo.coordinates)
+    assert "!def2-svp" in stored.input_provenance["input"]
+    assert stored.output_provenance["program_version"].startswith("7.")
+
+session.close()
 ```

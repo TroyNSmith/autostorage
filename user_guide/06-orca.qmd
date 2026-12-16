@@ -31,22 +31,38 @@ calculator.structure = structure.from_geometry(geo)
 calculator.input.add_simple_keywords(Method.HF, BasisSet.STO_3G, Task.OPT)
 calculator.write_and_run()
 
+out = calculator.get_output()
+out.parse()
+
 # Store its results
 with Database("workflow.db") as db, db.session() as session:
     calc = output.calculation(
-        calculator.get_output(), model=model, geometry=geo, calc_type="optimization"
+        session, out, model=model, geometry=geo, calc_type="optimization"
     )
-    session.add(calc)
     session.commit()
 ```
 
-The model is yours to write: OPI's keywords don't say which of them are the method and the basis, so make sure the `ModelRow` matches the input.
+`output.calculation` adds the rows to the session, but doesn't commit them.
+The job can also have run earlier or elsewhere: pass `opi.output.core.Output("water", working_dir=working_dir)`, after calling its `parse()`.
+
+The model is yours to write, and its method and basis are not checked against the input, so make sure that they match.
+Only its program, and its version if you set one, are compared with the output.
 
 ## What is stored
 
-- `geo` is linked to the calculation as its input, with the energy, gradient and Hessian that ORCA reports for it.
-- An optimization also gets a new output geometry with the energy (and the Hessian, if the job computed one) of the last step. ORCA reports no gradient there, and the steps in between are not kept.
+- `geo` is linked to the calculation as its input. If an equal geometry is already pending or stored, the calculation is linked to that row instead.
+- An optimization also gets its final geometry, linked as the output. The steps in between are not kept.
+- Each of these geometries gets the energy, gradient and Hessian that ORCA reports for it. ORCA computes no gradient at the final geometry of an optimization.
 - The text of the job's `.inp` file goes in `input_provenance["input"]`, and the ORCA version in `output_provenance["program_version"]`.
 
+Stationary points are not created: add a `StationaryPointRow` yourself, with the order that you expect.
+Converting the same job twice stores a second calculation, with the same geometries.
+
 A job that failed, didn't converge, or wasn't started from `geo` raises a `ValueError`.
-Scans, NEB and other jobs with many geometries are not supported.
+Scans and NEB, IRC and GOAT jobs are not supported.
+
+## Structures
+
+`structure.geometry` turns any OPI structure into a geometry row, and adds it to the session unless an equal one is already pending or stored.
+Geometries are equal only if their coordinates are exactly the same.
+ORCA rounds coordinates, so a structure read from its output rarely equals the geometry that the job started from.

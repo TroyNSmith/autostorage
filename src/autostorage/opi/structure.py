@@ -1,9 +1,11 @@
 """Conversions between geometries and OPI structures."""
 
 from autogeom import Geometry
-from opi.input.structures import Atom, GhostAtom, Structure
+from opi.input.structures import Atom, Structure
+from sqlmodel import Session
 
 from ..models import GeometryRow
+from ._geometry import get_or_add, to_row
 
 __all__ = ["from_geometry", "geometry"]
 
@@ -28,28 +30,16 @@ def from_geometry(geo: Geometry) -> Structure:
     )
 
 
-def geometry(structure: Structure) -> GeometryRow:
-    """Convert an OPI structure to a new, unsaved geometry row.
+def geometry(session: Session, structure: Structure) -> GeometryRow:
+    """Return the geometry row of an OPI structure, adding it to the session if new.
+
+    A pending or stored row is reused only if it is exactly equal (same hash). ORCA
+    rounds coordinates, so a structure from its output rarely equals the geometry that
+    the job started from. Nothing is flushed or committed.
 
     Raises:
         ValueError: If the structure has ghost atoms, point charges, or embedding
             potentials, which a geometry can't represent, or if its charge or
             multiplicity is unknown (`None`).
     """
-    if structure.charge is None or structure.multiplicity is None:
-        msg = "The structure's charge or multiplicity is unknown: set both first."
-        raise ValueError(msg)
-    symbols: list[str] = []
-    coordinates: list[list[float]] = []
-    for atom in structure.atoms:
-        if not isinstance(atom, Atom) or isinstance(atom, GhostAtom):
-            msg = f"A geometry can't represent a {type(atom).__name__}."
-            raise ValueError(msg)  # noqa: TRY004
-        symbols.append(atom.element.value)
-        coordinates.append(atom.coordinates.to_list())
-    return GeometryRow(
-        symbols=symbols,
-        coordinates=coordinates,
-        charge=structure.charge,
-        spin=structure.multiplicity - 1,
-    )
+    return get_or_add(session, to_row(structure))

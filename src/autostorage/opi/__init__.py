@@ -15,6 +15,6 @@ except ModuleNotFoundError as err:
     )
     raise ModuleNotFoundError(msg, name="opi") from err
 
-from . import structure
+from . import output, structure
 
-__all__ = ["structure"]
+__all__ = ["output", "structure"]

@@ -46,3 +46,7 @@ _great_docs_build/
 /docs/*
 !/docs/adr/
 uv.lock
+
+# Files written by the examples
+/examples/*/
+/examples/*.db
