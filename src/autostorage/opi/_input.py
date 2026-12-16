@@ -5,6 +5,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Self
 
+import numpy as np
+from opi.input.blocks import Scan
 from opi.input.simple_keywords import (
     BasisSet,
     CasDft,
@@ -16,6 +18,23 @@ from opi.input.simple_keywords import (
     Sqm,
     Wft,
 )
+
+from ..types import AxisKind
+
+
+@dataclass(frozen=True)
+class RelaxedScan:
+    """A relaxed scan of one internal coordinate.
+
+    Attributes:
+        kind: Kind of coordinate.
+        keys: Indices of the atoms defining it.
+        values: Requested value at each point, in Angstrom or degrees.
+    """
+
+    kind: AxisKind
+    keys: tuple[int, ...]
+    values: tuple[float, ...]
 
 
 @dataclass(frozen=True)
@@ -43,13 +62,78 @@ class OrcaInput:
         keywords = " ".join(_KEYWORD_LINE.findall(text)).lower().split()
         return cls(tuple(keywords), blocks, _KEYWORD_LINE.sub("", text).lower())
 
-    def has_many_geometries(self) -> bool:
-        """Check whether the input asks for a scan or a NEB, IRC or GOAT job."""
+    def has_path_job(self) -> bool:
+        """Check whether the input asks for a ScanTS, NEB, IRC or GOAT job."""
         return any(_PATH_KEYWORD.search(keyword) for keyword in self.keywords) or any(
-            name in _PATH_BLOCKS
-            or (name == "geom" and re.search(r"\bscan\b", _QUOTED.sub("", body)))
-            for name, body in self.blocks
+            name in _PATH_BLOCKS for name, _ in self.blocks
         )
+
+    def scan(self) -> RelaxedScan | None:
+        r"""Return the relaxed scan that the input asks for, if any.
+
+        Raises:
+            ValueError: If it scans several coordinates, or can't be read.
+
+        Examples:
+            >>> text = "! hf opt\n%geom scan D 0 1 2 3 = 180, 0, 3 end end"
+            >>> scan = OrcaInput.parse(text).scan()
+            >>> scan.kind.value, scan.keys, scan.values
+            ('dihedral', (0, 1, 2, 3), (180.0, 90.0, 0.0))
+
+            >>> text = "! hf opt\n%geom scan B 0 1 [0.9 1.0 1.2] end end"
+            >>> OrcaInput.parse(text).scan().values
+            (0.9, 1.0, 1.2)
+
+            >>> text = "! hf opt\n%geom scan B 0 1 = 1, 2, 3 B 1 2 = 1, 2, 3 end end"
+            >>> OrcaInput.parse(text).scan()
+            Traceback (most recent call last):
+                ...
+            ValueError: Only scans of one distance, angle or dihedral are supported.
+
+            >>> OrcaInput.parse("! r2scan opt").scan() is None
+            True
+        """
+        bodies = [_QUOTED.sub("", body) for name, body in self.blocks if name == "geom"]
+        found = [part for body in bodies for part in _SCAN.split(body)[1:]]
+        if not found:
+            return None
+        msg = "Only scans of one distance, angle or dihedral are supported."
+        if len(found) > 1:
+            raise ValueError(msg)
+        try:
+            scan = Scan.from_string(_END.split(found[0])[0])
+        except ValueError as err:
+            raise ValueError(msg) from err
+        kind = _SCAN_KINDS[scan.mode]
+        atoms = (scan.atom1, scan.atom2, scan.atom3, scan.atom4)
+        keys = tuple(atom for atom in atoms if atom is not None)
+        if len(keys) != kind.key_count:
+            raise ValueError(msg)
+        values = scan.valuelist or np.linspace(
+            scan.startvalue or 0.0, scan.endvalue or 0.0, scan.steps or 0
+        )
+        return RelaxedScan(kind, keys, tuple(float(value) for value in values))
+
+    def coordinates(self) -> list[list[float]]:
+        r"""Return the Cartesian coordinates in the input (Å).
+
+        Raises:
+            ValueError: If they aren't given as `* xyz`, with one atom per line.
+
+        Examples:
+            >>> text = "! hf opt\n* xyz 0 1\nH 0 0 0\nH 0 0 0.7\n*"
+            >>> OrcaInput.parse(text).coordinates()
+            [[0.0, 0.0, 0.0], [0.0, 0.0, 0.7]]
+        """
+        match = _XYZ.search(self.rest)
+        msg = "The input must give the coordinates as `* xyz`, in Angstrom."
+        if match is None or "bohrs" in self.keywords:
+            raise ValueError(msg)
+        lines = [line.split() for line in match[1].splitlines() if line.strip()]
+        try:
+            return [[float(x), float(y), float(z)] for _, x, y, z in lines]
+        except ValueError as err:
+            raise ValueError(msg) from err
 
     def job_settings(self) -> tuple[frozenset[str], dict[str, str]]:
         """Return the keywords and blocks that can change a job's results.
@@ -168,6 +252,13 @@ _CORES_KEYWORD = re.compile(r"^pal\d+$")
 # Matches e.g. `neb-ts`, `tightirc`, `goat-explore` and `scants`, but not `r2scan`
 _PATH_KEYWORD = re.compile(r"neb(-|$)|irc$|^goat|^scants$")
 _PATH_BLOCKS = {"goat", "irc", "neb"}
+
+_SCAN = re.compile(r"\bscan\b")
+_END = re.compile(r"\bend\b")
+_SCAN_KINDS = {"b": AxisKind.DISTANCE, "a": AxisKind.ANGLE, "d": AxisKind.DIHEDRAL}
+_XYZ = re.compile(
+    r"^\s*\*\s*xyz\s+\S+\s+\S+[^\S\n]*\n(.*?)^\s*\*", re.MULTILINE | re.DOTALL
+)
 
 _ATOM_BASIS = re.compile(r"\b(new|add)\w*(gto|ecp)\b")
 _COMMENT = re.compile(r"#[^#\n]*#?")

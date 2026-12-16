@@ -52,6 +52,18 @@ The job can also have run earlier or elsewhere: pass `opi.output.core.Output("wa
 - Each of these geometries gets the energy, gradient and Hessian that ORCA reports for it. ORCA computes no gradient at the final geometry of an optimization.
 - The text of the job's `.inp` file goes in `input_provenance["input"]`, and the ORCA version in `output_provenance["program_version"]`.
 
+## Scans
+
+A relaxed scan of one distance, angle or dihedral is stored as one calculation, with an output `TrajectoryRow`:
+
+- The trajectory holds the optimized geometry of each point, with its energy. The steps in between are not kept, and no gradients are stored.
+- Its `TrajectoryAxisRow` describes the scanned coordinate. `trajectory.values_along(0)` returns the values that the input asked for, not measured ones, so a dihedral of 180° doesn't turn into -180°.
+- `geo` is linked as the input, but gets no energy: ORCA sets the scanned coordinate to its first value before it computes anything.
+- If any point didn't converge, the whole scan raises a `ValueError`.
+
+The input has to give the coordinates as `* xyz`, as OPI does for `calculator.structure`.
+See the example "Logging a Dihedral Scan".
+
 ## The model
 
 The `ModelRow` is read from the job's `.inp` file, and an equal one that is pending or stored is reused:
@@ -78,7 +90,7 @@ Only calculations added by `output.calculation` are found, because they hold the
 Stationary points are not created: add a `StationaryPointRow` yourself, with the order that you expect.
 
 A job that failed, didn't converge, has ghost atoms, or wasn't started from `geo` raises a `ValueError`.
-Scans and NEB, IRC and GOAT jobs are not supported.
+NEB, IRC, GOAT and `ScanTS` jobs, and scans of several coordinates, are not supported.
 
 ## Structures
 

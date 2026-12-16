@@ -14,12 +14,16 @@ from sqlmodel import Session
 from ..models import (
     CalculationGeometryLink,
     CalculationRow,
+    CalculationTrajectoryLink,
     GeometryRow,
+    GeometryTrajectoryLink,
     ModelRow,
     PropertyValueRow,
+    TrajectoryAxisRow,
+    TrajectoryRow,
 )
-from ..types import Role
-from ._input import OrcaInput
+from ..types import AxisKind, Role
+from ._input import OrcaInput, RelaxedScan
 from .structure import to_row
 
 __all__ = ["calculation", "find_calculation"]
@@ -35,10 +39,15 @@ def calculation(
     """Add a finished ORCA job to the session, as a calculation with its results.
 
     Supports jobs with one input geometry and at most one output geometry: single
-    points, gradients, Hessians, and optimizations (to minima or saddle points).
+    points, gradients, Hessians, and optimizations (to minima or saddle points). Also
+    supports relaxed scans of one distance, angle or dihedral.
     An optimization's final geometry is linked as the output, unless it exactly equals
     the input; the steps in between are not stored. Each geometry gets the energy,
     gradient and Hessian that ORCA reports for it.
+
+    A scan's optimized points are linked as an output trajectory instead, each with its
+    energy. The trajectory's axis holds the requested values. The input geometry gets no
+    energy, because ORCA sets the scanned coordinate before it computes anything.
 
     The model is read from the job's input file: the method and basis are the simple
     keywords that OPI lists as such, and any other setting that isn't known to describe
@@ -59,27 +68,40 @@ def calculation(
         calc_type: Any label for the kind of calculation, e.g. ``"optimization"``.
 
     Raises:
-        ValueError: If the job failed, didn't converge, isn't a supported kind, has
-            ghost atoms, or wasn't started from `geometry`, or if its input doesn't
-            name one method and at most one basis set.
+        ValueError: If the job failed, didn't converge (at every point of a scan), isn't
+            a supported kind, has ghost atoms, or wasn't started from `geometry`, or if
+            its input doesn't name one method and at most one basis set.
     """
     input_text = out.get_file(".inp").read_text()
     orca_input = OrcaInput.parse(input_text)
-    results = _finished_results(out, orca_input)
+    scan = orca_input.scan()
+    results = _finished_results(out, orca_input, is_scan=scan is not None)
     version = _version(out)
     model = ModelRow(
         program="orca", program_version=version, **orca_input.model_fields()
     )
-    _check_start(out, geometry)
+    _check_start(out, geometry, orca_input.coordinates() if scan else None)
     for stored in _same_jobs(session, orca_input, geometry):
         if (stored.output_provenance or {}).get("program_version") == version:
             return stored
-    final = to_row(_structure(out, -1)) if len(results) > 1 else None
+    points = _scan_points(out, scan, results) if scan else []
+    has_final = len(results) > 1 and not scan
+    final = to_row(_structure(out, -1)) if has_final else None
 
     input_row = GeometryRow.get_or_create(session, geometry)
-    input_values = _property_values(results[0])
+    input_values = {} if scan else _property_values(results[0])
     links = [CalculationGeometryLink(geometry=input_row, role=Role.INPUT)]
+    trajectory_links = []
     values = [(input_row, input_values)]
+    if scan:
+        rows = [GeometryRow.get_or_create(session, point) for point, _ in points]
+        values += [
+            (row, by_kind) for row, (_, by_kind) in zip(rows, points, strict=True)
+        ]
+        trajectory = _scan_trajectory(scan, rows)
+        trajectory_links.append(
+            CalculationTrajectoryLink(trajectory=trajectory, role=Role.OUTPUT)
+        )
     if final is not None:
         output_row = GeometryRow.get_or_create(session, final)
         output_values = _property_values(results[-1])
@@ -96,6 +118,7 @@ def calculation(
         input_provenance={"input": input_text},
         output_provenance={"program_version": version},
         geometry_links=links,
+        trajectory_links=trajectory_links,
         properties=[
             PropertyValueRow(property_kind_name=kind, geometry=row, value=value)
             for row, by_kind in values
@@ -132,6 +155,13 @@ def find_calculation(
 _START_TOLERANCE = 1e-6
 """Largest difference in a coordinate between a geometry and ORCA's copy (Å)."""
 
+_SCAN_TOLERANCES = {
+    AxisKind.DISTANCE: 1e-3,
+    AxisKind.ANGLE: 0.1,
+    AxisKind.DIHEDRAL: 0.1,
+}
+"""Largest difference between a scan point's requested and actual value (Å, degrees)."""
+
 
 def _same_jobs(
     session: Session, orca_input: OrcaInput, geometry: GeometryRow
@@ -152,8 +182,12 @@ def _same_jobs(
             yield calc
 
 
-def _finished_results(out: Output, orca_input: OrcaInput) -> list[Geometries]:
+def _finished_results(
+    out: Output, orca_input: OrcaInput, *, is_scan: bool
+) -> list[Geometries]:
     """Return ORCA's results for each geometry of a finished, supported job.
+
+    Whether a scan's points converged is left to `_scan_points`.
 
     Raises:
         ValueError: If the job failed, didn't converge, isn't a supported kind, or
@@ -162,8 +196,8 @@ def _finished_results(out: Output, orca_input: OrcaInput) -> list[Geometries]:
     if not out.terminated_normally():
         msg = f"The ORCA job failed: see {out.get_outfile()}."
         raise ValueError(msg)
-    if orca_input.has_many_geometries():
-        msg = "Scans and NEB, IRC and GOAT jobs are not supported."
+    if orca_input.has_path_job():
+        msg = "ScanTS, NEB, IRC and GOAT jobs are not supported."
         raise ValueError(msg)
     parsed = out.results_properties
     if parsed is None or not parsed.geometries:
@@ -171,13 +205,13 @@ def _finished_results(out: Output, orca_input: OrcaInput) -> list[Geometries]:
         raise ValueError(msg)
     results = parsed.geometries
     is_optimization = has_geometry_optimization(out.get_outfile())
-    if len(results) > 1 and not is_optimization:
+    if len(results) > 1 and not (is_optimization or is_scan):
         msg = "A job with several geometries must be an optimization."
         raise ValueError(msg)
-    if is_optimization and not out.geometry_optimization_converged():
+    if is_optimization and not is_scan and not out.geometry_optimization_converged():
         msg = f"The optimization didn't converge: see {out.get_outfile()}."
         raise ValueError(msg)
-    for result in (results[0], results[-1]):
+    for result in results if is_scan else (results[0], results[-1]):
         # OPI's structures don't mark ghost atoms
         if result.geometry and result.geometry.nghostatoms:
             msg = "A geometry can't represent ghost atoms."
@@ -195,17 +229,80 @@ def _version(out: Output) -> str | None:
     return None if status is None else status.version
 
 
-def _check_start(out: Output, geometry: Geometry) -> None:
+def _scan_points(
+    out: Output, scan: RelaxedScan, results: list[Geometries]
+) -> list[tuple[GeometryRow, dict[str, object]]]:
+    """Return the optimized geometry of each scan point, with its energy.
+
+    ORCA reports every optimization step, with a gradient, and then computes the energy
+    of each optimized point again, without one.
+
+    Raises:
+        ValueError: If a point is missing, didn't converge, or isn't at its value.
+    """
+    converged = out.get_outfile().read_text(errors="replace").count("HURRAY")
+    found = [
+        (to_row(_structure(out, index)), _property_values(result))
+        for index, result in enumerate(results)
+        if not result.nuclear_gradient
+    ]
+    if not len(found) == converged == len(scan.values):
+        msg = (
+            f"Expected {len(scan.values)} optimized scan points but found "
+            f"{len(found)}, of which {converged} converged: see {out.get_outfile()}."
+        )
+        raise ValueError(msg)
+    axis = _scan_axis(scan)
+    for (geo, by_kind), value in zip(found, scan.values, strict=True):
+        actual = axis.measure(geo)
+        difference = np.inf if actual is None else abs(actual - value)
+        if scan.kind is AxisKind.DIHEDRAL:
+            # -180 and 180 degrees are the same dihedral
+            difference = abs((difference + 180) % 360 - 180)
+        if "energy" not in by_kind or difference > _SCAN_TOLERANCES[scan.kind]:
+            msg = f"The output has no optimized point with an energy at {value}."
+            raise ValueError(msg)
+    return found
+
+
+def _scan_axis(scan: RelaxedScan) -> TrajectoryAxisRow:
+    """Return a new axis for the scanned coordinate."""
+    return TrajectoryAxisRow(axis=0, kind=scan.kind, keys=list(scan.keys))
+
+
+def _scan_trajectory(scan: RelaxedScan, rows: list[GeometryRow]) -> TrajectoryRow:
+    """Return a new trajectory of the scan's points, at their requested values."""
+    return TrajectoryRow(
+        axes=[_scan_axis(scan)],
+        geometry_links=[
+            GeometryTrajectoryLink(geometry=row, index=[i], values=[value])
+            for i, (row, value) in enumerate(zip(rows, scan.values, strict=True))
+        ],
+    )
+
+
+def _check_start(
+    out: Output, geometry: Geometry, coordinates: list[list[float]] | None = None
+) -> None:
     """Check that the job started from a geometry.
+
+    Args:
+        out: Parsed output of the job.
+        geometry: Geometry to compare with.
+        coordinates: Starting coordinates, if not the first ones that ORCA reports.
 
     Raises:
         ValueError: If the atoms, charge, spin or coordinates differ.
     """
     start = to_row(_structure(out, 0))
+    start_coordinates = np.array(
+        start.coordinates if coordinates is None else coordinates
+    )
     if (
         start.symbols != geometry.symbols
         or (start.charge, start.spin) != (geometry.charge, geometry.spin)
-        or np.abs(start.coordinates - geometry.coordinates).max() > _START_TOLERANCE
+        or start_coordinates.shape != geometry.coordinates.shape
+        or np.abs(start_coordinates - geometry.coordinates).max() > _START_TOLERANCE
     ):
         msg = "The job didn't start from the given geometry."
         raise ValueError(msg)

@@ -1,0 +1,119 @@
+---
+title: "Logging a Dihedral Scan"
+guide-section: "Examples"
+---
+
+A relaxed scan is stored as one calculation, with its optimized points in a trajectory.
+
+```{python}
+from pathlib import Path
+
+from autostorage import Database, GeometryRow
+
+cwd = Path(__file__).parent
+
+db = Database(cwd / "03-dihedral-scan.db")
+session = db.session()
+
+geo = GeometryRow.from_xyz_file(cwd / "h2o2.xyz", charge=0, spin=0)
+```
+
+Set up a scan of the H-O-O-H dihedral in hydrogen peroxide, from 180° (trans) to 0° (cis) in steps of 10°.
+The other half of the rotation is its mirror image.
+
+```{python}
+from opi.core import Calculator
+from opi.input.blocks import BlockGeom
+
+from autostorage.opi import output, structure
+
+out_dir = cwd / "03-dihedral-scan"
+out_dir.mkdir(exist_ok=True)
+
+calc = Calculator(basename="scan", working_dir=out_dir)
+calc.structure = structure.from_geometry(geo)
+calc.input.add_simple_keywords("hf", "def2-svp", "opt")
+calc.input.add_blocks(BlockGeom(scan="D 0 1 2 3 = 180, 0, 19"))
+```
+
+Run it only if it isn't stored yet, and store the optimized points.
+
+```{python}
+row = output.find_calculation(session, calc.input, geometry=geo)
+if row is None:
+    calc.write_and_run()
+    out = calc.get_output()
+    out.parse()
+    row = output.calculation(session, out, geometry=geo, calc_type="scan")
+    session.commit()
+```
+
+Read the energy profile back from the database.
+The trajectory gives the angles and geometries in order, and the calculation gives the energy of each geometry.
+
+```{python}
+import numpy as np
+
+from autostorage import CalculationRow
+
+HARTREE_TO_KCAL_PER_MOL = 627.5095
+
+with db.session() as new_session:
+    stored = new_session.get(CalculationRow, row.id)
+    (link,) = stored.trajectory_links
+    trajectory = link.trajectory
+
+    angles = trajectory.values_along(0)
+    geometries = trajectory.geometries_along(0)
+    energy_of = {prop.geometry_id: float(prop.value) for prop in stored.properties}
+    energies = np.array([energy_of[point.id] for point in geometries])
+    relative = (energies - energies.min()) * HARTREE_TO_KCAL_PER_MOL
+
+    print("Angle (degrees)  Energy (kcal/mol)")
+    for angle, energy in zip(angles, relative, strict=True):
+        print(f"{angle:15.0f}  {energy:17.2f}")
+```
+
+```{python}
+from autogeom import dihedral
+
+with db.session() as new_session:
+    stored = new_session.get(CalculationRow, row.id)
+    (link,) = stored.trajectory_links
+    trajectory = link.trajectory
+    geometries = trajectory.geometries_along(0)
+
+    # The requested angles, and only the optimized points
+    assert link.role == "output"
+    (axis,) = trajectory.axes
+    assert (axis.kind, axis.keys, axis.units) == ("dihedral", [0, 1, 2, 3], "degree")
+    assert np.array_equal(angles, np.linspace(180, 0, 19))
+    assert {prop.property_kind_name for prop in stored.properties} == {"energy"}
+    assert len(stored.properties) == len(geometries) == 19
+
+    # The geometries are at those angles; the cosine ignores the sign of 180 degrees
+    measured = [dihedral(point, [0, 1, 2, 3]) for point in geometries]
+    assert np.allclose(np.cos(measured), np.cos(np.radians(angles)), atol=1e-4)
+
+    # "The Calculated Surface using the 'Actual Energy'" in ORCA 7.0.0's output file,
+    # at the trans barrier, the lowest point, and the cis barrier
+    energy_tolerance = 1e-5  # Hartree; the optimizer's convergence
+    lowest = int(np.argmin(energies))
+    assert angles[lowest] == 120
+    reference = [-150.65178922, -150.65297264, -150.63957577]
+    assert np.allclose(energies[[0, lowest, -1]], reference, rtol=0, atol=energy_tolerance)
+
+    # The starting geometry is the input, and the scan is found again
+    (input_link,) = stored.geometry_links
+    assert input_link.role == "input"
+    assert np.array_equal(input_link.geometry.coordinates, geo.coordinates)
+    assert output.find_calculation(new_session, calc.input, geometry=geo) is stored
+
+# Converting the same output again adds nothing
+out = calc.get_output()
+out.parse()
+assert output.calculation(session, out, geometry=geo, calc_type="scan") is row
+assert not session.new
+
+session.close()
+```

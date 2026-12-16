@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 - **`autostorage.opi`**, for the ORCA Python interface, with the new optional dependency `autostorage[opi]` (`orca-pi>=3.0.0,<4`). `autostorage` itself doesn't import it.
   - `output.calculation` adds a finished single point, gradient, Hessian or optimization job to a session, as a `CalculationRow` with its geometries, energies, gradients, Hessians, input text and ORCA version. The `ModelRow` is read from the job's input file. A job that is already stored isn't added again.
+  - `output.calculation` also stores relaxed scans of one distance, angle or dihedral, as a trajectory of the optimized points with their energies. See the new example "Logging a Dihedral Scan".
   - `output.find_calculation` looks a job up by its input and starting geometry, to skip running it again.
   - `structure.from_geometry` converts a geometry to an OPI structure, and `structure.geometry` converts one back, reusing an equal geometry row.
 - **More queries in `autostorage.query`**: `stationary_points`, `calculations`, `property_values`, `steps` and `identities` build statements with optional filters, such as an identity or a level of theory (equal `exact_hash`). Geometries and models can be looked up without storing them. See the new "Queries" page of the user guide.
