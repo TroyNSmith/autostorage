@@ -1,0 +1,24 @@
+!hf
+!def2-svp
+!tightscf
+!irc
+%maxcore 715
+%pal
+    nprocs 1
+end
+
+%irc
+    maxiter 60
+    inithess calc_anfreq
+end
+
+%output
+    jsonpropfile True
+    jsongbwfile True
+end
+
+* xyz 0 1
+C             0.0238815446682501             0.0000000000000000             0.0257798373798804
+N            -0.0383144859301698             0.0000000000000000             1.1898759073460008
+H             1.1444329412619121             0.0000000000000000             0.3143442552738460
+*
