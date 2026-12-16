@@ -1,0 +1,45 @@
+---
+title: "Logging an Energy Calculation"
+guide-section: "Examples"
+---
+
+```{python}
+from pathlib import Path
+
+from autostorage import Database, GeometryRow
+
+cwd = Path(__file__).parent
+
+# Connect to the database
+db = Database(cwd / "energy.db")
+# Create a new GeometryRow from a .xyz file
+geo = GeometryRow.from_xyz_file(cwd / "h2o.xyz", charge=0, spin=0)
+geo
+```
+
+```{python}
+from opi.core import Calculator
+
+from autostorage.opi import structure
+
+out_dir = cwd / "01-scf"
+out_dir.mkdir(exist_ok=True)
+
+calc = Calculator(basename="scf", working_dir=out_dir)
+calc.structure = structure.from_geometry(geo)
+calc.input.add_simple_keywords("hf", "def2-svp")
+calc.input.ncores = 2
+calc.input.memory = int(8.0 * 953.674 * 0.75)
+
+calc.write_input()
+calc.run()
+
+output = calc.get_output()
+if not output.terminated_normally():
+    msg = f"ORCA calculation failed, see output file: {output.get_outfile()}"
+    raise RuntimeError(msg)
+
+output.parse()
+
+output.get_final_energy()
+```

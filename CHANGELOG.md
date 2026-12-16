@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+### Added
+- **`autostorage.opi`**, for the ORCA Python interface, with the new optional dependency `autostorage[opi]` (`orca-pi>=3.0.0,<4`): `structure.from_geometry` and `structure.geometry` convert between geometries and OPI structures, and `output.calculation` builds a `CalculationRow` with its geometries, energies, gradients, Hessian and input text from a finished job. `autostorage` itself doesn't import it.
 
 ## [0.0.28] - 2026-12-09
 ### Changed

@@ -26,6 +26,8 @@ Or install it from PyPI:
 pip install autostorage  # or: uv add autostorage
 ```
 
+To store ORCA results through the [ORCA Python interface](https://www.faccts.de/docs/opi/) (`autostorage.opi`), install `autostorage[opi]` from PyPI, or add `orca-pi` with Pixi.
+
 ## Usage
 
 ```python

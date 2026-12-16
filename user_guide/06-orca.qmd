@@ -1,0 +1,52 @@
+---
+title: "ORCA"
+guide-section: "User Guide"
+---
+
+# ORCA
+
+`autostorage.opi` connects the database to the ORCA Python interface (OPI): it turns a geometry into an OPI structure, and the output of a finished job into rows.
+It needs the `opi` extra (`pip install "autostorage[opi]"`), and running jobs needs ORCA 7, which is installed separately.
+
+```python
+from pathlib import Path
+
+from opi.core import Calculator
+from opi.input.simple_keywords import BasisSet, Method, Task
+
+from autostorage import Database, GeometryRow, ModelRow
+from autostorage.opi import output, structure
+
+geo = GeometryRow(
+    symbols=["O", "H", "H"],
+    coordinates=[[0.903, -0.057, 0.021], [1.871, -0.025, 0.054], [0.624, 0.591, 0.685]],
+)
+model = ModelRow(program="orca", method="hf", basis="sto-3g")
+
+# Run the job
+working_dir = Path("water")
+working_dir.mkdir(exist_ok=True)
+calculator = Calculator("water", working_dir=working_dir)
+calculator.structure = structure.from_geometry(geo)
+calculator.input.add_simple_keywords(Method.HF, BasisSet.STO_3G, Task.OPT)
+calculator.write_and_run()
+
+# Store its results
+with Database("workflow.db") as db, db.session() as session:
+    calc = output.calculation(
+        calculator.get_output(), model=model, geometry=geo, calc_type="optimization"
+    )
+    session.add(calc)
+    session.commit()
+```
+
+The model is yours to write: OPI's keywords don't say which of them are the method and the basis, so make sure the `ModelRow` matches the input.
+
+## What is stored
+
+- `geo` is linked to the calculation as its input, with the energy, gradient and Hessian that ORCA reports for it.
+- An optimization also gets a new output geometry with the energy (and the Hessian, if the job computed one) of the last step. ORCA reports no gradient there, and the steps in between are not kept.
+- The text of the job's `.inp` file goes in `input_provenance["input"]`, and the ORCA version in `output_provenance["program_version"]`.
+
+A job that failed, didn't converge, or wasn't started from `geo` raises a `ValueError`.
+Scans, NEB and other jobs with many geometries are not supported.
