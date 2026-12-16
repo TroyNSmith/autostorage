@@ -1,15 +1,12 @@
 """Conversions from the output of finished ORCA jobs to rows."""
 
-import re
-
 import numpy as np
 from autogeom import Geometry
 from opi.input.structures import Structure
 from opi.output.core import Output
 from opi.output.grepper.recipes import has_geometry_optimization
 from opi.output.models.json.property.properties.geometries import Geometries
-from sqlalchemy.orm import object_session
-from sqlmodel import Session
+from sqlmodel import Session, col, select
 
 from ..models import (
     CalculationGeometryLink,
@@ -20,6 +17,7 @@ from ..models import (
 )
 from ..types import Role
 from ._geometry import get_or_create, to_row
+from ._input import OrcaInput
 
 __all__ = ["calculation"]
 
@@ -28,7 +26,6 @@ def calculation(
     session: Session,
     out: Output,
     *,
-    model: ModelRow,
     geometry: GeometryRow,
     calc_type: str,
 ) -> CalculationRow:
@@ -40,28 +37,34 @@ def calculation(
     the input; the steps in between are not stored. Each geometry gets the energy,
     gradient and Hessian that ORCA reports for it.
 
+    The model is read from the job's input file: the method and basis are the simple
+    keywords that OPI lists as such, and any other setting that isn't known to describe
+    only the job goes in the model's keywords. An equal model that is pending or stored
+    is reused.
+
     Nothing is flushed or committed, and an error leaves the session unchanged.
-    Converting a job twice gives two calculations, which share their geometries.
+    Converting a job twice gives two calculations, which share their geometries
+    and model.
 
     Args:
         session: Session to find equal geometries in, and to add the rows to.
         out: Parsed output of the job (call `out.parse()` first).
-        model: Model that the job used. Its method and basis are not checked.
         geometry: Geometry that the job started from. If an equal one is pending or
             stored, the calculation is linked to that row instead.
         calc_type: Any label for the kind of calculation, e.g. ``"optimization"``.
 
     Raises:
-        ValueError: If the job failed, didn't converge, isn't a supported kind, or
-            wasn't started from `geometry`, if it has ghost atoms, or if `model` is for
-            another program or ORCA version, or belongs to another session.
+        ValueError: If the job failed, didn't converge, isn't a supported kind, has
+            ghost atoms, or wasn't started from `geometry`, or if its input doesn't
+            name one method and at most one basis set.
     """
     input_text = out.get_file(".inp").read_text()
-    results = _finished_results(out, input_text)
-    version = _checked_version(out, model)
-    if object_session(model) not in {None, session}:
-        msg = "The model belongs to another session."
-        raise ValueError(msg)
+    orca_input = OrcaInput.parse(input_text)
+    results = _finished_results(out, orca_input)
+    version = _version(out)
+    model = ModelRow(
+        program="orca", program_version=version, **orca_input.model_fields()
+    )
     _check_start(out, geometry)
     final = to_row(_structure(out, -1)) if len(results) > 1 else None
 
@@ -80,7 +83,7 @@ def calculation(
             values.append((output_row, output_values))
 
     calc = CalculationRow(
-        model=model,
+        model=_get_or_create_model(session, model),
         calc_type=calc_type,
         input_provenance={"input": input_text},
         output_provenance={"program_version": version},
@@ -98,17 +101,8 @@ def calculation(
 _START_TOLERANCE = 1e-6
 """Largest difference in a coordinate between a geometry and ORCA's copy (Å)."""
 
-_COMMENT = re.compile(r"#[^#\n]*#?")
-_QUOTED = re.compile(r'"[^"\n]*"')
-_KEYWORD_LINE = re.compile(r"^\s*!(.*)$", re.MULTILINE)
-# Matches e.g. `neb-ts`, `tightirc`, `goat-explore` and `scants`, but not `r2scan`
-_PATH_KEYWORD = re.compile(r"neb(-|$)|irc$|^goat|^scants$")
-_PATH_BLOCK = re.compile(r"%\s*(neb|irc|goat)\b")
-# Stops at the next block, keyword line or coordinates (`*` at the start of a line)
-_SCAN_BLOCK = re.compile(r"%\s*geom\b(?:(?!^\s*[!*])[^%])*?\bscan\b", re.MULTILINE)
 
-
-def _finished_results(out: Output, input_text: str) -> list[Geometries]:
+def _finished_results(out: Output, orca_input: OrcaInput) -> list[Geometries]:
     """Return ORCA's results for each geometry of a finished, supported job.
 
     Raises:
@@ -118,7 +112,7 @@ def _finished_results(out: Output, input_text: str) -> list[Geometries]:
     if not out.terminated_normally():
         msg = f"The ORCA job failed: see {out.get_outfile()}."
         raise ValueError(msg)
-    if _has_many_geometries(input_text):
+    if orca_input.has_many_geometries():
         msg = "Scans and NEB, IRC and GOAT jobs are not supported."
         raise ValueError(msg)
     parsed = out.results_properties
@@ -144,33 +138,40 @@ def _finished_results(out: Output, input_text: str) -> list[Geometries]:
     return results
 
 
-def _has_many_geometries(input_text: str) -> bool:
-    """Check whether an ORCA input asks for a scan or a NEB, IRC or GOAT job."""
-    text = _QUOTED.sub("", _COMMENT.sub("", input_text)).lower()
-    keywords = " ".join(_KEYWORD_LINE.findall(text)).split()
-    return (
-        any(_PATH_KEYWORD.search(keyword) for keyword in keywords)
-        or _PATH_BLOCK.search(text) is not None
-        or _SCAN_BLOCK.search(text) is not None
-    )
-
-
-def _checked_version(out: Output, model: ModelRow) -> str | None:
-    """Return the job's ORCA version, after comparing the model's program and version.
-
-    Raises:
-        ValueError: If the model is for another program or ORCA version.
-    """
-    if model.program.strip().lower() != "orca":
-        msg = f"Expected a model for ORCA but got {model.program!r}."
-        raise ValueError(msg)
+def _version(out: Output) -> str | None:
+    """Return the ORCA version that ran the job."""
     parsed = out.results_properties
     status = None if parsed is None else parsed.calculation_status
-    version = None if status is None else status.version
-    if model.program_version is not None and model.program_version != version:
-        msg = f"The model is for ORCA {model.program_version}, but {version} was run."
-        raise ValueError(msg)
-    return version
+    return None if status is None else status.version
+
+
+def _get_or_create_model(session: Session, model: ModelRow) -> ModelRow:
+    """Return an equal pending or stored model, or add `model`."""
+    with session.no_autoflush:
+        stmt = select(ModelRow).where(
+            col(ModelRow.program) == model.program,
+            col(ModelRow.program_version) == model.program_version,
+            col(ModelRow.method) == model.method,
+            col(ModelRow.basis) == model.basis,
+        )
+        stored = [row for row in session.exec(stmt) if row not in session.deleted]
+    pending = [row for row in session.new if isinstance(row, ModelRow)]
+    for row in pending + stored:
+        if _model_key(row) == _model_key(model):
+            return row
+    session.add(model)
+    return model
+
+
+def _model_key(model: ModelRow) -> tuple[object, ...]:
+    """Return everything that makes two models equal."""
+    return (
+        model.program,
+        model.program_version,
+        model.method,
+        model.basis,
+        model.keywords or {},
+    )
 
 
 def _check_start(out: Output, geometry: Geometry) -> None:

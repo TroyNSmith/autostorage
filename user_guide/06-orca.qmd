@@ -14,14 +14,13 @@ from pathlib import Path
 from opi.core import Calculator
 from opi.input.simple_keywords import BasisSet, Method, Task
 
-from autostorage import Database, GeometryRow, ModelRow
+from autostorage import Database, GeometryRow
 from autostorage.opi import output, structure
 
 geo = GeometryRow(
     symbols=["O", "H", "H"],
     coordinates=[[0.903, -0.057, 0.021], [1.871, -0.025, 0.054], [0.624, 0.591, 0.685]],
 )
-model = ModelRow(program="orca", method="hf", basis="sto-3g")
 
 # Run the job
 working_dir = Path("water")
@@ -36,17 +35,12 @@ out.parse()
 
 # Store its results
 with Database("workflow.db") as db, db.session() as session:
-    calc = output.calculation(
-        session, out, model=model, geometry=geo, calc_type="optimization"
-    )
+    calc = output.calculation(session, out, geometry=geo, calc_type="optimization")
     session.commit()
 ```
 
 `output.calculation` adds the rows to the session, but doesn't commit them.
 The job can also have run earlier or elsewhere: pass `opi.output.core.Output("water", working_dir=working_dir)`, after calling its `parse()`.
-
-The model is yours to write, and its method and basis are not checked against the input, so make sure that they match.
-Only its program, and its version if you set one, are compared with the output.
 
 ## What is stored
 
@@ -55,8 +49,21 @@ Only its program, and its version if you set one, are compared with the output.
 - Each of these geometries gets the energy, gradient and Hessian that ORCA reports for it. ORCA computes no gradient at the final geometry of an optimization.
 - The text of the job's `.inp` file goes in `input_provenance["input"]`, and the ORCA version in `output_provenance["program_version"]`.
 
+## The model
+
+The `ModelRow` is read from the job's `.inp` file, and an equal one that is pending or stored is reused:
+
+- `method` and `basis` are the simple keywords that OPI lists as methods and basis sets. `! UHF def2-SVP` without a method is Hartree-Fock.
+- `keywords["simple"]` and `keywords["blocks"]` hold the other simple keywords and `%` blocks, such as `d4`, `tightscf` or `%scf`.
+- Settings that describe only the job are left out: the task, the optimizer, printing, cores, memory and starting orbitals. An optimization and a frequency job at the same level of theory therefore share a model.
+
+Anything that autostorage doesn't recognize is kept in `keywords`, so different models are never mixed up, but the same model written in two ways can be stored twice.
+An input without exactly one method, with several basis sets, or with a basis set given in the coordinates raises a `ValueError`.
+
+## What else to know
+
 Stationary points are not created: add a `StationaryPointRow` yourself, with the order that you expect.
-Converting the same job twice stores a second calculation, with the same geometries.
+Converting the same job twice stores a second calculation, with the same geometries and model.
 
 A job that failed, didn't converge, has ghost atoms, or wasn't started from `geo` raises a `ValueError`.
 Scans and NEB, IRC and GOAT jobs are not supported.

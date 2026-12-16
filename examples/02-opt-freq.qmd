@@ -3,14 +3,14 @@ title: "Logging an Optimization and a Hessian"
 guide-section: "Examples"
 ---
 
-Both jobs use the same model, so they share one `ModelRow`.
+An optimization and a frequency job at the same level of theory share one `ModelRow`.
 
 ```{python}
 from pathlib import Path
 
 from opi.core import Calculator
 
-from autostorage import Database, GeometryRow, ModelRow
+from autostorage import Database, GeometryRow
 from autostorage.opi import output, structure
 
 cwd = Path(__file__).parent
@@ -19,7 +19,6 @@ db = Database(cwd / "opt-freq.db")
 session = db.session()
 
 geo = GeometryRow.from_xyz_file(cwd / "h2o.xyz", charge=0, spin=0)
-model = ModelRow(program="orca", method="hf", basis="sto-3g")
 
 
 def run(geometry, task):
@@ -28,7 +27,7 @@ def run(geometry, task):
     out_dir.mkdir(parents=True, exist_ok=True)
     calc = Calculator(basename=task, working_dir=out_dir)
     calc.structure = structure.from_geometry(geometry)
-    calc.input.add_simple_keywords("hf", "sto-3g", task)
+    calc.input.add_simple_keywords("hf", "sto-3g", "tightscf", task)
     calc.write_and_run()
     out = calc.get_output()
     out.parse()
@@ -40,7 +39,7 @@ The calculation links the starting geometry as its input and the final one as it
 
 ```{python}
 opt = output.calculation(
-    session, run(geo, "opt"), model=model, geometry=geo, calc_type="optimization"
+    session, run(geo, "opt"), geometry=geo, calc_type="optimization"
 )
 (opt_geo,) = [link.geometry for link in opt.geometry_links if link.role == "output"]
 ```
@@ -50,7 +49,7 @@ Passing `opt_geo` attaches it to the row from the optimization.
 
 ```{python}
 freq = output.calculation(
-    session, run(opt_geo, "freq"), model=model, geometry=opt_geo, calc_type="hessian"
+    session, run(opt_geo, "freq"), geometry=opt_geo, calc_type="hessian"
 )
 ```
 
@@ -85,6 +84,10 @@ with db.session() as new_session:
     stored_freq = new_session.get(CalculationRow, freq.id)
     geometries = {link.role.value: link.geometry for link in stored_opt.geometry_links}
     start, final = geometries["input"], geometries["output"]
+
+    # The task is not part of the model, but the SCF convergence is
+    assert stored_opt.model is stored_freq.model
+    assert stored_opt.model.keywords == {"simple": ["tightscf"]}
 
     # ORCA computes no gradient at the final geometry of an optimization
     assert properties(start, stored_opt).keys() == {"energy", "gradient"}
