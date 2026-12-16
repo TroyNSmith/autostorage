@@ -62,7 +62,8 @@ with db.session() as new_session:
 
     assert energy.property_kind_name == "energy"
     # "FINAL SINGLE POINT ENERGY" in ORCA 7.0.0's output file
-    assert np.isclose(energy.value, -75.960124442109, rtol=0, atol=1e-6)
+    energy_tolerance = 1e-6  # Hartree; ORCA's default SCF convergence
+    assert np.isclose(energy.value, -75.960124442109, rtol=0, atol=energy_tolerance)
     (link,) = stored.geometry_links
     assert link.role == "input"
     assert link.geometry is energy.geometry

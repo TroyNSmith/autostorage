@@ -8,6 +8,7 @@ from opi.input.structures import Structure
 from opi.output.core import Output
 from opi.output.grepper.recipes import has_geometry_optimization
 from opi.output.models.json.property.properties.geometries import Geometries
+from sqlalchemy.orm import object_session
 from sqlmodel import Session
 
 from ..models import (
@@ -18,7 +19,7 @@ from ..models import (
     PropertyValueRow,
 )
 from ..types import Role
-from ._geometry import get_or_add, to_row
+from ._geometry import get_or_create, to_row
 
 __all__ = ["calculation"]
 
@@ -34,10 +35,10 @@ def calculation(
     """Add a finished ORCA job to the session, as a calculation with its results.
 
     Supports jobs with one input geometry and at most one output geometry: single
-    points, gradients, Hessians, and optimizations (to minima or transition states).
-    An optimization's final geometry is linked as the output; the steps in between are
-    not stored. Each geometry gets the energy, gradient and Hessian that ORCA reports
-    for it.
+    points, gradients, Hessians, and optimizations (to minima or saddle points).
+    An optimization's final geometry is linked as the output, unless it exactly equals
+    the input; the steps in between are not stored. Each geometry gets the energy,
+    gradient and Hessian that ORCA reports for it.
 
     Nothing is flushed or committed, and an error leaves the session unchanged.
     Converting a job twice gives two calculations, which share their geometries.
@@ -52,26 +53,31 @@ def calculation(
 
     Raises:
         ValueError: If the job failed, didn't converge, isn't a supported kind, or
-            wasn't started from `geometry`, or if `model` is for another program or
-            ORCA version.
+            wasn't started from `geometry`, if it has ghost atoms, or if `model` is for
+            another program or ORCA version, or belongs to another session.
     """
     input_text = out.get_file(".inp").read_text()
     results = _finished_results(out, input_text)
     version = _checked_version(out, model)
+    if object_session(model) not in {None, session}:
+        msg = "The model belongs to another session."
+        raise ValueError(msg)
     _check_start(out, geometry)
     final = to_row(_structure(out, -1)) if len(results) > 1 else None
 
-    input_row = get_or_add(session, geometry)
+    input_row = get_or_create(session, geometry)
+    input_values = _property_values(results[0])
     links = [CalculationGeometryLink(geometry=input_row, role=Role.INPUT)]
-    values = [(input_row, _property_values(results[0]))]
+    values = [(input_row, input_values)]
     if final is not None:
-        output_row = get_or_add(session, final)
+        output_row = get_or_create(session, final)
+        output_values = _property_values(results[-1])
         if output_row is input_row:
             # A calculation links a geometry only once, so it stays the input
-            values = [(input_row, values[0][1] | _property_values(results[-1]))]
+            input_values.update(output_values)
         else:
             links.append(CalculationGeometryLink(geometry=output_row, role=Role.OUTPUT))
-            values.append((output_row, _property_values(results[-1])))
+            values.append((output_row, output_values))
 
     calc = CalculationRow(
         model=model,
@@ -97,15 +103,17 @@ _QUOTED = re.compile(r'"[^"\n]*"')
 _KEYWORD_LINE = re.compile(r"^\s*!(.*)$", re.MULTILINE)
 # Matches e.g. `neb-ts`, `tightirc`, `goat-explore` and `scants`, but not `r2scan`
 _PATH_KEYWORD = re.compile(r"neb(-|$)|irc$|^goat|^scants$")
-_PATH_BLOCK = re.compile(r"^\s*%\s*(neb|irc|goat)\b", re.MULTILINE)
-_SCAN_BLOCK = re.compile(r"^\s*%\s*geom\b[^%]*\bscan\b", re.MULTILINE)
+_PATH_BLOCK = re.compile(r"%\s*(neb|irc|goat)\b")
+# Stops at the next block, keyword line or coordinates (`*` at the start of a line)
+_SCAN_BLOCK = re.compile(r"%\s*geom\b(?:(?!^\s*[!*])[^%])*?\bscan\b", re.MULTILINE)
 
 
 def _finished_results(out: Output, input_text: str) -> list[Geometries]:
     """Return ORCA's results for each geometry of a finished, supported job.
 
     Raises:
-        ValueError: If the job failed, didn't converge, or isn't a supported kind.
+        ValueError: If the job failed, didn't converge, isn't a supported kind, or
+            has ghost atoms.
     """
     if not out.terminated_normally():
         msg = f"The ORCA job failed: see {out.get_outfile()}."
@@ -126,6 +134,10 @@ def _finished_results(out: Output, input_text: str) -> list[Geometries]:
         msg = f"The optimization didn't converge: see {out.get_outfile()}."
         raise ValueError(msg)
     for result in (results[0], results[-1]):
+        # OPI's structures don't mark ghost atoms
+        if result.geometry and result.geometry.nghostatoms:
+            msg = "A geometry can't represent ghost atoms."
+            raise ValueError(msg)
         if result.single_point_data and result.single_point_data.converged is False:
             msg = f"The energy didn't converge: see {out.get_outfile()}."
             raise ValueError(msg)

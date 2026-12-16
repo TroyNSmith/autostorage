@@ -17,7 +17,7 @@ _OPI_IMPORT = re.compile(r"^\s*(from|import) (autostorage\.)?opi\b", re.MULTILIN
 
 
 @pytest.mark.parametrize("name", NAMES)
-def test_example(name: str, tmp_path: Path) -> None:
+def test_example_runs_without_error(name: str, tmp_path: Path) -> None:
     """The example runs without an error, in a copy of the directory."""
     cwd = tmp_path / "examples"
     shutil.copytree(EXAMPLES, cwd, ignore=shutil.ignore_patterns("*.db"))

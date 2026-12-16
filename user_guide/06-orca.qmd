@@ -51,14 +51,14 @@ Only its program, and its version if you set one, are compared with the output.
 ## What is stored
 
 - `geo` is linked to the calculation as its input. If an equal geometry is already pending or stored, the calculation is linked to that row instead.
-- An optimization also gets its final geometry, linked as the output. The steps in between are not kept.
+- An optimization also gets its final geometry, linked as the output unless it exactly equals the input. The steps in between are not kept.
 - Each of these geometries gets the energy, gradient and Hessian that ORCA reports for it. ORCA computes no gradient at the final geometry of an optimization.
 - The text of the job's `.inp` file goes in `input_provenance["input"]`, and the ORCA version in `output_provenance["program_version"]`.
 
 Stationary points are not created: add a `StationaryPointRow` yourself, with the order that you expect.
 Converting the same job twice stores a second calculation, with the same geometries.
 
-A job that failed, didn't converge, or wasn't started from `geo` raises a `ValueError`.
+A job that failed, didn't converge, has ghost atoms, or wasn't started from `geo` raises a `ValueError`.
 Scans and NEB, IRC and GOAT jobs are not supported.
 
 ## Structures

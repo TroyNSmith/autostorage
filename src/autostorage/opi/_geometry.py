@@ -31,7 +31,7 @@ def to_row(structure: Structure) -> GeometryRow:
     )
 
 
-def get_or_add(session: Session, geo: GeometryRow) -> GeometryRow:
+def get_or_create(session: Session, geo: GeometryRow) -> GeometryRow:
     """Return the pending or stored row with the hash of `geo`, or add `geo`."""
     if geo in session:
         return geo

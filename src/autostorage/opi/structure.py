@@ -5,7 +5,7 @@ from opi.input.structures import Atom, Structure
 from sqlmodel import Session
 
 from ..models import GeometryRow
-from ._geometry import get_or_add, to_row
+from ._geometry import get_or_create, to_row
 
 __all__ = ["from_geometry", "geometry"]
 
@@ -42,4 +42,4 @@ def geometry(session: Session, structure: Structure) -> GeometryRow:
             potentials, which a geometry can't represent, or if its charge or
             multiplicity is unknown (`None`).
     """
-    return get_or_add(session, to_row(structure))
+    return get_or_create(session, to_row(structure))
