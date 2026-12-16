@@ -5,6 +5,9 @@ guide-section: "Examples"
 
 An optimization and a frequency job at the same level of theory share one `ModelRow`.
 
+The output files of both jobs are kept next to the example, so it also works without ORCA.
+To run ORCA yourself, delete the folder `02-opt-freq`.
+
 ```{python}
 from pathlib import Path
 
@@ -15,30 +18,38 @@ from autostorage.opi import output, structure
 
 cwd = Path(__file__).parent
 
-db = Database(cwd / "opt-freq.db")
+db = Database(cwd / "02-opt-freq.db")
 session = db.session()
 
 geo = GeometryRow.from_xyz_file(cwd / "h2o.xyz", charge=0, spin=0)
 
+# Resources for ORCA, which can use more memory than it is told: give it 3/4 of the allocation
+NCORES = 1  # more cores don't speed up a job this small
+MEMORY = 1000  # allocated per core, in MB
+ORCA_MEMORY = int(0.75 * MEMORY * 1e6 / 2**20)  # MiB
+
 
 def run(geometry, task):
-    """Run an ORCA job on a geometry, and return its parsed output."""
+    """Run an ORCA job on a geometry, and return its input and parsed output."""
     out_dir = cwd / "02-opt-freq" / task
     out_dir.mkdir(parents=True, exist_ok=True)
-    calc = Calculator(basename=task, working_dir=out_dir)
+    calc = Calculator(basename=task, working_dir=out_dir, version_check=False)
     calc.structure = structure.from_geometry(geometry)
     calc.input.add_simple_keywords("hf", "sto-3g", "tightscf", task)
-    calc.write_and_run()
+    calc.input.ncores = NCORES
+    calc.input.memory = ORCA_MEMORY
     out = calc.get_output()
+    if not out.terminated_normally():
+        calc.write_and_run()
     out.parse()
-    return out
+    return calc.input, out
 ```
 
 Optimize the geometry.
 The calculation links the starting geometry as its input and the final one as its output.
 
 ```{python}
-opt_out = run(geo, "opt")
+opt_input, opt_out = run(geo, "opt")
 opt = output.calculation(session, opt_out, geometry=geo, calc_type="optimization")
 (opt_geo,) = [link.geometry for link in opt.geometry_links if link.role == "output"]
 ```
@@ -47,9 +58,8 @@ Compute the Hessian of the optimized geometry.
 Passing `opt_geo` attaches it to the row from the optimization.
 
 ```{python}
-freq = output.calculation(
-    session, run(opt_geo, "freq"), geometry=opt_geo, calc_type="hessian"
-)
+freq_input, freq_out = run(opt_geo, "freq")
+freq = output.calculation(session, freq_out, geometry=opt_geo, calc_type="hessian")
 ```
 
 Whether the optimized geometry is a minimum is for you to say, so add the stationary point yourself.
@@ -68,6 +78,10 @@ Converting a job that is already stored returns its calculation, and adds nothin
 again = output.calculation(session, opt_out, geometry=geo, calc_type="optimization")
 assert again is opt
 assert not session.new
+
+# The kept output files are from these inputs
+assert output.find_calculation(session, opt_input, geometry=geo) is opt
+assert output.find_calculation(session, freq_input, geometry=opt_geo) is freq
 ```
 
 ```{python}

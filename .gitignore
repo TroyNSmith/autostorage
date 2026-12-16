@@ -47,6 +47,11 @@ _great_docs_build/
 !/docs/adr/
 uv.lock
 
-# Files written by the examples
-/examples/*/
+# Files written by the examples, except the ORCA files that they need to run without ORCA
+# (`pixi run examples-clean` deletes the ignored ones)
 /examples/*.db
+/examples/*/**
+!/examples/*/**/
+!/examples/*/**/*.inp
+!/examples/*/**/*.out
+!/examples/*/**/*.property.json

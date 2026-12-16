@@ -23,9 +23,9 @@ jobs:
         run: pixi run pre-commit-check
 
       # Only the dev and opi environments have orca-pi. CI has no ORCA, so the examples
-      # that run it are skipped
-      - name: Run the ORCA Python interface doctests
-        run: pixi run -e dev pytest src/autostorage/opi --no-cov
+      # read the output files in the repository
+      - name: Run the ORCA Python interface doctests and the examples
+        run: pixi run -e dev pytest src/autostorage/opi tests/test_examples.py --no-cov
 
   test:
     runs-on: ubuntu-latest

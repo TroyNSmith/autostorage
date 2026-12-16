@@ -25,22 +25,33 @@ from opi.core import Calculator
 
 from autostorage.opi import output, structure
 
+# Resources for ORCA, which can use more memory than it is told: give it 3/4 of the allocation
+NCORES = 1  # more cores don't speed up a job this small
+MEMORY = 1000  # allocated per core, in MB
+ORCA_MEMORY = int(0.75 * MEMORY * 1e6 / 2**20)  # MiB
+
 out_dir = cwd / "01-scf"
 out_dir.mkdir(exist_ok=True)
 
-calc = Calculator(basename="scf", working_dir=out_dir)
+calc = Calculator(basename="scf", working_dir=out_dir, version_check=False)
 calc.structure = structure.from_geometry(geo)
 calc.input.add_simple_keywords("hf", "def2-svp")
+calc.input.ncores = NCORES
+calc.input.memory = ORCA_MEMORY
 ```
 
 Look the job up, and run ORCA only if it isn't stored yet.
 The output is then converted to rows, with the model read from the input that ORCA ran.
 
+The output files of this job are kept next to the example, so it also works without ORCA.
+To run ORCA yourself, delete the folder `01-scf`.
+
 ```{python}
 row = output.find_calculation(session, calc.input, geometry=geo)
 if row is None:
-    calc.write_and_run()
     out = calc.get_output()
+    if not out.terminated_normally():
+        calc.write_and_run()
     out.parse()
     row = output.calculation(session, out, geometry=geo, calc_type="single_point")
     session.commit()
