@@ -7,6 +7,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 - **`autostorage.opi`**, for the ORCA Python interface, with the new optional dependency `autostorage[opi]` (`orca-pi>=3.0.0,<4`): `structure.from_geometry` and `structure.geometry` convert between geometries and OPI structures, and `output.calculation` builds a `CalculationRow` with its geometries, energies, gradients, Hessian and input text from a finished job. `autostorage` itself doesn't import it.
 
+### Removed
+- **`examples/scan.py`, `examples/stationary.py` and `examples/transition.py`**, in favor of `examples/*.qmd`, which the tests run.
+
 ## [0.0.28] - 2026-12-09
 ### Changed
 - Depends on `autogeom[rd]==0.0.9` (was 0.0.7) and `protomol==0.0.6` (was 0.0.5).

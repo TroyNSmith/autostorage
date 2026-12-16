@@ -101,8 +101,6 @@ with Database("workflow.db") as db, db.session() as session:
 
 `Database.session()` returns an `AutostorageSession` (a `sqlmodel.Session`, so `session.exec(...)` is available) that supports the context manager protocol. Validation and automatic identities are only applied by these sessions. Sessions don't commit automatically: call `session.commit()` explicitly to persist changes.
 
-For a full worked example covering geometries, trajectories, results, stationary points, stages, and steps, see [`examples/stationary.py`](https://github.com/avcopan/autostorage/blob/main/examples/stationary.py).
-
 See the [documentation](https://avcopan.github.io/autostorage/) for the user guide and API reference.
 
 ## Contributing
