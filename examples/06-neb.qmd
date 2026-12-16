@@ -102,12 +102,17 @@ session.add(neb)
 
 The highest image is close to the saddle point, but it isn't optimized to one.
 Store it as a pseudo stationary point: it is not validated, and queries leave it out by default.
+Assign it the reaction graph between the two ends of the path, which gives its breaking and forming bonds.
 
 ```{python}
-from autostorage import StationaryPointRow
+import protomol
+
+from autostorage import GraphAssignmentRow, StationaryPointRow
 
 highest = rows[energies.index(max(energies))]
-session.add(StationaryPointRow(geometry=highest, calculation=neb, order=1, is_pseudo=True))
+point = StationaryPointRow(geometry=highest, calculation=neb, order=1, is_pseudo=True)
+reaction = protomol.reaction_graph(protomol.from_geometry(hcn), protomol.from_geometry(hnc))
+session.add(GraphAssignmentRow(stationary=point, graph=reaction))
 session.commit()
 ```
 
@@ -146,6 +151,7 @@ with db.session() as new_session:
     (guess,) = new_session.exec(query.stationary_points(order=1, include_pseudo=True))
     assert not guess.is_validated
     assert energy_of[guess.geometry_id] == max(energies)
+    assert guess.graph == reaction
 
     # The kept output files are from this input
     assert output.find_calculation(new_session, calc.input, geometry=hcn) is stored

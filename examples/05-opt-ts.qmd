@@ -60,14 +60,33 @@ from autostorage import StationaryPointRow
 (saddle_geo,) = [link.geometry for link in row.geometry_links if link.role == "output"]
 point = StationaryPointRow(geometry=saddle_geo, calculation=row, order=1)
 session.add(point)
+```
+
+The breaking and forming bonds can't be read from the geometry of a saddle point, so assign it a reaction graph.
+Here it comes from the graphs of HCN and HNC, whose atoms must be in the same order as the saddle point's.
+Without a graph, the saddle point would be stored without the identities that need one.
+
+```{python}
+import protomol
+
+from autostorage import GraphAssignmentRow
+
+hcn, hnc = (
+    protomol.from_geometry(GeometryRow.from_xyz_file(cwd / name, charge=0, spin=0))
+    for name in ("hcn.xyz", "hnc.xyz")
+)
+reaction = protomol.reaction_graph(hcn, hnc)
+session.add(GraphAssignmentRow(stationary=point, graph=reaction))
 session.commit()
 
 print("Validated by its Hessian:", point.is_validated)
+print("Breaking bonds:", point.graph.breaking)
+print("Forming bonds:", point.graph.forming)
 ```
 
 Queries select saddle points by their order.
 InChI and SMILES describe minima, so a saddle point doesn't get them.
-The identities that need a graph are missing too, because its breaking and forming bonds can't be read from the geometry.
+The identities from its graph don't depend on the direction of the reaction.
 
 ```{python}
 from autostorage import query
@@ -85,7 +104,16 @@ with db.session() as new_session:
     (stored,) = new_session.exec(query.stationary_points(order=1))
     assert stored.is_validated
     assert new_session.exec(query.stationary_points(order=0)).all() == []
-    assert {link.identity.algorithm_name for link in stored.identity_links} == {"hill_formula"}
+    assert {link.identity.algorithm_name for link in stored.identity_links} == {
+        "hill_formula",
+        "pm_conn@0",
+        "pm_low_t@0",
+        "amchi_low_t@0",
+    }
+
+    # The hydrogen (atom 2) moves from carbon (0) to nitrogen (1)
+    assert stored.graph == reaction
+    assert (stored.graph.breaking, stored.graph.forming) == (((0, 2),), ((1, 2),))
 
     # "FINAL SINGLE POINT ENERGY" at the end of ORCA 7.0.0's output file
     energy_tolerance = 1e-6  # Hartree; the optimizer's convergence
