@@ -2,6 +2,7 @@
 
 autostorage is a SQLModel/SQLAlchemy persistence layer for computational chemistry workflow data, built on autogeom.
 Read `CONTRIBUTING.md` for the workflow, the design rules (the `Row` suffix, conversions and validation from autogeom, the import layers), and the docstring conventions.
+If `~/code/home` exists, then before naming a domain concept, committing, or opening a PR, run `git -C ~/code/home fetch` and read the team's current rules there: `git -C ~/code/home show origin/main:GLOSSARY.md` for terms, and `origin/main:AGENTS.md`, "Working together", for commits and PRs.
 The user guide is in `user_guide/`, and `.claude/skills/` comes from the copier template.
 `.claude/skills/sqlmodel` and `.agents/skills/sqlmodel` link to the official SQLModel skill inside the installed package, so run `pixi install` first; after a Python upgrade, repair them with `pixi run uvx library-skills --yes --claude`.
 

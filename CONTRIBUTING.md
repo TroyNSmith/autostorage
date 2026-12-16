@@ -10,7 +10,7 @@ For larger changes, please open an issue first to discuss the idea.
 3. In the clone, install the environments and the Git hooks:
    ```bash
    pixi install --all
-   pixi run lefthook install
+   pixi run -e dev lefthook install
    ```
 
 The project follows the [copier-pixi-python](https://github.com/avcopan/copier-pixi-python) template, whose README explains the tooling in more detail.
