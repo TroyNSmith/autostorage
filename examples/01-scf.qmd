@@ -18,7 +18,7 @@ session = db.session()
 geo = GeometryRow.from_xyz_file(cwd / "h2o.xyz", charge=0, spin=0)
 ```
 
-Run ORCA through OPI.
+Set up the job with OPI.
 
 ```{python}
 from opi.core import Calculator
@@ -31,18 +31,19 @@ out_dir.mkdir(exist_ok=True)
 calc = Calculator(basename="scf", working_dir=out_dir)
 calc.structure = structure.from_geometry(geo)
 calc.input.add_simple_keywords("hf", "def2-svp")
-calc.write_and_run()
-
-out = calc.get_output()
-out.parse()
 ```
 
-Convert the output to rows, and commit them.
-The model is read from the input that ORCA ran.
+Look the job up, and run ORCA only if it isn't stored yet.
+The output is then converted to rows, with the model read from the input that ORCA ran.
 
 ```{python}
-row = output.calculation(session, out, geometry=geo, calc_type="single_point")
-session.commit()
+row = output.find_calculation(session, calc.input, geometry=geo)
+if row is None:
+    calc.write_and_run()
+    out = calc.get_output()
+    out.parse()
+    row = output.calculation(session, out, geometry=geo, calc_type="single_point")
+    session.commit()
 ```
 
 The energy is now stored with its geometry, the model, and the input that ORCA ran.
@@ -71,6 +72,13 @@ with db.session() as new_session:
     assert np.array_equal(link.geometry.coordinates, geo.coordinates)
     assert "!def2-svp" in stored.input_provenance["input"]
     assert stored.output_provenance["program_version"].startswith("7.")
+
+    # The same job is found again, even on more cores, but not with another basis set
+    calc.input.ncores = 2
+    assert output.find_calculation(new_session, calc.input, geometry=geo) is stored
+    calc.input.remove_simple_keywords("def2-svp")
+    calc.input.add_simple_keywords("def2-tzvp")
+    assert output.find_calculation(new_session, calc.input, geometry=geo) is None
 
 session.close()
 ```

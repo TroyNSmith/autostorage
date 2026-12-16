@@ -1,7 +1,10 @@
 """Conversions from the output of finished ORCA jobs to rows."""
 
+from collections.abc import Iterator
+
 import numpy as np
 from autogeom import Geometry
+from opi.input.core import Input
 from opi.input.structures import Structure
 from opi.output.core import Output
 from opi.output.grepper.recipes import has_geometry_optimization
@@ -16,10 +19,10 @@ from ..models import (
     PropertyValueRow,
 )
 from ..types import Role
-from ._geometry import get_or_create, to_row
+from ._geometry import find, get_or_create, to_row
 from ._input import OrcaInput
 
-__all__ = ["calculation"]
+__all__ = ["calculation", "find_calculation"]
 
 
 def calculation(
@@ -42,9 +45,11 @@ def calculation(
     only the job goes in the model's keywords. An equal model that is pending or stored
     is reused.
 
+    If the same job is already pending or stored (see `find_calculation`) with the same
+    ORCA version, its calculation is returned as it is, with its own `calc_type`, and
+    nothing is added.
+
     Nothing is flushed or committed, and an error leaves the session unchanged.
-    Converting a job twice gives two calculations, which share their geometries
-    and model.
 
     Args:
         session: Session to find equal geometries in, and to add the rows to.
@@ -66,6 +71,9 @@ def calculation(
         program="orca", program_version=version, **orca_input.model_fields()
     )
     _check_start(out, geometry)
+    for stored in _same_jobs(session, orca_input, geometry):
+        if (stored.output_provenance or {}).get("program_version") == version:
+            return stored
     final = to_row(_structure(out, -1)) if len(results) > 1 else None
 
     input_row = get_or_create(session, geometry)
@@ -98,8 +106,50 @@ def calculation(
     return calc
 
 
+def find_calculation(
+    session: Session, orca_input: Input, *, geometry: GeometryRow
+) -> CalculationRow | None:
+    """Find the calculation of a job that is already pending or stored.
+
+    Use it before running a job, to skip one that was run before. A calculation matches
+    if it started from an equal geometry (same hash), and its input has the same simple
+    keywords and blocks. Printing, cores and memory are ignored, and so are the ORCA
+    version and the contents of any files that the input names. Only calculations that
+    `calculation` added can match, since they hold their input.
+
+    Args:
+        session: Session to search. Nothing is added, flushed or committed.
+        orca_input: Input of the job, e.g. `Calculator.input`.
+        geometry: Geometry that the job would start from.
+
+    Returns:
+        The calculation, or `None` if the job isn't stored.
+    """
+    text = f"{orca_input.format_before_coords()}\n{orca_input.format_after_coords()}"
+    return next(_same_jobs(session, OrcaInput.parse(text), geometry), None)
+
+
 _START_TOLERANCE = 1e-6
 """Largest difference in a coordinate between a geometry and ORCA's copy (Å)."""
+
+
+def _same_jobs(
+    session: Session, orca_input: OrcaInput, geometry: GeometryRow
+) -> Iterator[CalculationRow]:
+    """Yield the pending and stored calculations with the same start and settings."""
+    with session.no_autoflush:
+        row = find(session, geometry)
+        links = [] if row is None else list(row.calculation_links)
+        calcs = [link.calculation for link in links if link.role == Role.INPUT]
+    settings = orca_input.job_settings()
+    for calc in calcs:
+        text = (calc.input_provenance or {}).get("input")
+        if (
+            isinstance(text, str)
+            and calc not in session.deleted
+            and OrcaInput.parse(text).job_settings() == settings
+        ):
+            yield calc
 
 
 def _finished_results(out: Output, orca_input: OrcaInput) -> list[Geometries]:

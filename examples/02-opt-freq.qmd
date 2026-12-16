@@ -38,9 +38,8 @@ Optimize the geometry.
 The calculation links the starting geometry as its input and the final one as its output.
 
 ```{python}
-opt = output.calculation(
-    session, run(geo, "opt"), geometry=geo, calc_type="optimization"
-)
+opt_out = run(geo, "opt")
+opt = output.calculation(session, opt_out, geometry=geo, calc_type="optimization")
 (opt_geo,) = [link.geometry for link in opt.geometry_links if link.role == "output"]
 ```
 
@@ -61,6 +60,14 @@ from autostorage import StationaryPointRow
 
 session.add(StationaryPointRow(geometry=opt_geo, calculation=opt, order=0))
 session.commit()
+```
+
+Converting a job that is already stored returns its calculation, and adds nothing.
+
+```{python}
+again = output.calculation(session, opt_out, geometry=geo, calc_type="optimization")
+assert again is opt
+assert not session.new
 ```
 
 ```{python}

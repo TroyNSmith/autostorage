@@ -33,6 +33,15 @@ def to_row(structure: Structure) -> GeometryRow:
 
 def get_or_create(session: Session, geo: GeometryRow) -> GeometryRow:
     """Return the pending or stored row with the hash of `geo`, or add `geo`."""
+    row = find(session, geo)
+    if row is None:
+        session.add(geo)
+        return geo
+    return row
+
+
+def find(session: Session, geo: GeometryRow) -> GeometryRow | None:
+    """Return the pending or stored row with the hash of `geo`, if there is one."""
     if geo in session:
         return geo
     value = geometry_hash(geo)
@@ -42,7 +51,4 @@ def get_or_create(session: Session, geo: GeometryRow) -> GeometryRow:
     with session.no_autoflush:
         stmt = select(GeometryRow).where(col(GeometryRow.hash) == value)
         stored = session.exec(stmt).first()
-    if stored is not None and stored not in session.deleted:
-        return stored
-    session.add(geo)
-    return geo
+    return None if stored in session.deleted else stored

@@ -51,6 +51,18 @@ class OrcaInput:
             for name, body in self.blocks
         )
 
+    def job_settings(self) -> tuple[frozenset[str], dict[str, str]]:
+        """Return the keywords and blocks that can change a job's results.
+
+        Leaves out printing, file names, cores and memory, and the coordinates.
+        """
+        keywords = frozenset(
+            keyword
+            for keyword in self.keywords
+            if keyword not in _PRINT_KEYWORDS and not _CORES_KEYWORD.search(keyword)
+        )
+        return keywords, self._merged_blocks(without=_RESOURCE_BLOCKS)
+
     def model_fields(self) -> dict[str, Any]:
         """Return the `method`, `basis` and `keywords` of the model.
 
@@ -82,16 +94,23 @@ class OrcaInput:
             and keyword not in _JOB_KEYWORDS
             and not _CORES_KEYWORD.search(keyword)
         }
-        blocks: dict[str, str] = {}
-        for name, body in self.blocks:
-            if name not in _JOB_BLOCKS:
-                blocks[name] = f"{blocks[name]} {body}" if name in blocks else body
-        keywords = {"simple": sorted(simple), "blocks": blocks}
+        keywords = {
+            "simple": sorted(simple),
+            "blocks": self._merged_blocks(without=_JOB_BLOCKS),
+        }
         return {
             "method": method,
             "basis": bases[0] if bases else None,
             "keywords": {key: value for key, value in keywords.items() if value},
         }
+
+    def _merged_blocks(self, *, without: frozenset[str]) -> dict[str, str]:
+        """Return the contents of the blocks by name, joining repeated ones."""
+        merged: dict[str, str] = {}
+        for name, body in self.blocks:
+            if name not in without:
+                merged[name] = f"{merged[name]} {body}" if name in merged else body
+        return merged
 
     def _method(self) -> str:
         """Return the only method among the keywords.
@@ -128,16 +147,22 @@ _REFERENCE_METHODS = {"rhf": "hf", "uhf": "hf", "rohf": "hf", "casscf": "casscf"
 
 # Keywords and blocks that don't change the energy of a geometry. OPI's `Task` group is
 # not used, since some of its keywords do (e.g. `cim`)
-_JOB_KEYWORDS = _names([Opt, OutputControl]) | {
-    "energy",
-    "engrad",
-    "freq",
-    "numfreq",
-    "numgrad",
-    "printthermochem",
-    "sp",
-}
-_JOB_BLOCKS = {"base", "coords", "freq", "geom", "maxcore", "moinp", "output", "pal"}
+_PRINT_KEYWORDS = _names([OutputControl])
+_JOB_KEYWORDS = (
+    _names([Opt])
+    | _PRINT_KEYWORDS
+    | {
+        "energy",
+        "engrad",
+        "freq",
+        "numfreq",
+        "numgrad",
+        "printthermochem",
+        "sp",
+    }
+)
+_RESOURCE_BLOCKS = frozenset({"base", "coords", "maxcore", "output", "pal"})
+_JOB_BLOCKS = _RESOURCE_BLOCKS | {"freq", "geom", "moinp"}
 _CORES_KEYWORD = re.compile(r"^pal\d+$")
 
 # Matches e.g. `neb-ts`, `tightirc`, `goat-explore` and `scants`, but not `r2scan`

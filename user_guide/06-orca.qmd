@@ -22,21 +22,24 @@ geo = GeometryRow(
     coordinates=[[0.903, -0.057, 0.021], [1.871, -0.025, 0.054], [0.624, 0.591, 0.685]],
 )
 
-# Run the job
+# Set up the job
 working_dir = Path("water")
 working_dir.mkdir(exist_ok=True)
 calculator = Calculator("water", working_dir=working_dir)
 calculator.structure = structure.from_geometry(geo)
 calculator.input.add_simple_keywords(Method.HF, BasisSet.STO_3G, Task.OPT)
-calculator.write_and_run()
 
-out = calculator.get_output()
-out.parse()
-
-# Store its results
 with Database("workflow.db") as db, db.session() as session:
-    calc = output.calculation(session, out, geometry=geo, calc_type="optimization")
-    session.commit()
+    calc = output.find_calculation(session, calculator.input, geometry=geo)
+    if calc is None:
+        # Run it, and store its results
+        calculator.write_and_run()
+        out = calculator.get_output()
+        out.parse()
+        calc = output.calculation(
+            session, out, geometry=geo, calc_type="optimization"
+        )
+        session.commit()
 ```
 
 `output.calculation` adds the rows to the session, but doesn't commit them.
@@ -60,10 +63,19 @@ The `ModelRow` is read from the job's `.inp` file, and an equal one that is pend
 Anything that autostorage doesn't recognize is kept in `keywords`, so different models are never mixed up, but the same model written in two ways can be stored twice.
 An input without exactly one method, with several basis sets, or with a basis set given in the coordinates raises a `ValueError`.
 
+## Skipping jobs that are already stored
+
+`output.find_calculation` looks a job up before it is run, as in the example above.
+It finds a calculation that started from an equal geometry, with the same simple keywords and `%` blocks.
+Printing, cores and memory don't matter. Neither does the ORCA version: check `output_provenance["program_version"]` if it matters to you.
+The contents of files that the input names, such as starting orbitals, are not compared.
+Only calculations added by `output.calculation` are found, because they hold their input.
+
+`output.calculation` makes the same check, for the same ORCA version: converting a stored job again returns its calculation unchanged, and adds nothing.
+
 ## What else to know
 
 Stationary points are not created: add a `StationaryPointRow` yourself, with the order that you expect.
-Converting the same job twice stores a second calculation, with the same geometries and model.
 
 A job that failed, didn't converge, has ghost atoms, or wasn't started from `geo` raises a `ValueError`.
 Scans and NEB, IRC and GOAT jobs are not supported.
