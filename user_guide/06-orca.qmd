@@ -56,7 +56,7 @@ The job can also have run earlier or elsewhere: pass `opi.output.core.Output("wa
 
 A relaxed scan of one distance, angle or dihedral is stored as one calculation, with an output `TrajectoryRow`:
 
-- The trajectory holds the optimized geometry of each point, with its energy. The steps in between are not kept, and no gradients are stored.
+- The trajectory holds the optimized geometry of each point, with its energy, and its Hessian if the job computes one. The steps in between are not kept, and no gradients are stored.
 - Its `TrajectoryAxisRow` describes the scanned coordinate. `trajectory.values_along(0)` returns the values that the input asked for, not measured ones, so a dihedral of 180° doesn't turn into -180°.
 - `geo` is linked as the input, but gets no energy: ORCA sets the scanned coordinate to its first value before it computes anything.
 - If any point didn't converge, the whole scan raises a `ValueError`.

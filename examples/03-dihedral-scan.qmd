@@ -92,14 +92,17 @@ with db.session() as new_session:
     assert len(stored.properties) == len(geometries) == 19
 
     # The geometries are at those angles; the cosine ignores the sign of 180 degrees
+    cosine_tolerance = 1e-4  # unitless; ORCA's rounding of the coordinates
     measured = [dihedral(point, [0, 1, 2, 3]) for point in geometries]
-    assert np.allclose(np.cos(measured), np.cos(np.radians(angles)), atol=1e-4)
+    assert np.allclose(np.cos(measured), np.cos(np.radians(angles)), rtol=0, atol=cosine_tolerance)
 
     # "The Calculated Surface using the 'Actual Energy'" in ORCA 7.0.0's output file,
     # at the trans barrier, the lowest point, and the cis barrier
     energy_tolerance = 1e-5  # Hartree; the optimizer's convergence
     lowest = int(np.argmin(energies))
     assert angles[lowest] == 120
+    assert np.all(np.diff(energies[: lowest + 1]) < 0)  # down from the trans barrier
+    assert np.all(np.diff(energies[lowest:]) > 0)  # and up to the cis barrier
     reference = [-150.65178922, -150.65297264, -150.63957577]
     assert np.allclose(energies[[0, lowest, -1]], reference, rtol=0, atol=energy_tolerance)
 

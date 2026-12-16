@@ -70,7 +70,8 @@ def calculation(
     Raises:
         ValueError: If the job failed, didn't converge (at every point of a scan), isn't
             a supported kind, has ghost atoms, or wasn't started from `geometry`, or if
-            its input doesn't name one method and at most one basis set.
+            its input doesn't name one method and at most one basis set. Also if a
+            scan's input doesn't give its coordinates as `* xyz`, in Angstrom.
     """
     input_text = out.get_file(".inp").read_text()
     orca_input = OrcaInput.parse(input_text)
@@ -90,7 +91,7 @@ def calculation(
 
     input_row = GeometryRow.get_or_create(session, geometry)
     input_values = {} if scan else _property_values(results[0])
-    links = [CalculationGeometryLink(geometry=input_row, role=Role.INPUT)]
+    geometry_links = [CalculationGeometryLink(geometry=input_row, role=Role.INPUT)]
     trajectory_links = []
     values = [(input_row, input_values)]
     if scan:
@@ -109,7 +110,9 @@ def calculation(
             # A calculation links a geometry only once, so it stays the input
             input_values.update(output_values)
         else:
-            links.append(CalculationGeometryLink(geometry=output_row, role=Role.OUTPUT))
+            geometry_links.append(
+                CalculationGeometryLink(geometry=output_row, role=Role.OUTPUT)
+            )
             values.append((output_row, output_values))
 
     calc = CalculationRow(
@@ -117,7 +120,7 @@ def calculation(
         calc_type=calc_type,
         input_provenance={"input": input_text},
         output_provenance={"program_version": version},
-        geometry_links=links,
+        geometry_links=geometry_links,
         trajectory_links=trajectory_links,
         properties=[
             PropertyValueRow(property_kind_name=kind, geometry=row, value=value)
@@ -154,6 +157,9 @@ def find_calculation(
 
 _START_TOLERANCE = 1e-6
 """Largest difference in a coordinate between a geometry and ORCA's copy (Å)."""
+
+_CONVERGED = "HURRAY"
+"""Printed in ORCA's output file each time an optimization converges."""
 
 _SCAN_TOLERANCES = {
     AxisKind.DISTANCE: 1e-3,
@@ -240,7 +246,7 @@ def _scan_points(
     Raises:
         ValueError: If a point is missing, didn't converge, or isn't at its value.
     """
-    converged = out.get_outfile().read_text(errors="replace").count("HURRAY")
+    converged = out.get_outfile().read_text(errors="replace").count(_CONVERGED)
     found = [
         (to_row(_structure(out, index)), _property_values(result))
         for index, result in enumerate(results)
@@ -255,11 +261,12 @@ def _scan_points(
     axis = _scan_axis(scan)
     for (geo, by_kind), value in zip(found, scan.values, strict=True):
         actual = axis.measure(geo)
-        difference = np.inf if actual is None else abs(actual - value)
+        difference = np.nan if actual is None else abs(actual - value)
         if scan.kind is AxisKind.DIHEDRAL:
             # -180 and 180 degrees are the same dihedral
             difference = abs((difference + 180) % 360 - 180)
-        if "energy" not in by_kind or difference > _SCAN_TOLERANCES[scan.kind]:
+        # Written so that a value that can't be measured (NaN) is rejected
+        if "energy" not in by_kind or not difference <= _SCAN_TOLERANCES[scan.kind]:
             msg = f"The output has no optimized point with an energy at {value}."
             raise ValueError(msg)
     return found
@@ -286,10 +293,8 @@ def _check_start(
 ) -> None:
     """Check that the job started from a geometry.
 
-    Args:
-        out: Parsed output of the job.
-        geometry: Geometry to compare with.
-        coordinates: Starting coordinates, if not the first ones that ORCA reports.
+    `coordinates` replaces the first ones that ORCA reports, where those differ from
+    the input's.
 
     Raises:
         ValueError: If the atoms, charge, spin or coordinates differ.
