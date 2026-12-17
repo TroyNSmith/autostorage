@@ -280,6 +280,9 @@ authors:
 #     dir: blog
 #     type: blog                 # "blog" for Quarto listing, omit for card grid
 # sections: []
+sections:
+  - title: Examples
+    dir: examples
 
 # Custom Static Pages
 # -------------------

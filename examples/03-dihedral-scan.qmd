@@ -10,12 +10,12 @@ from pathlib import Path
 
 from autostorage import Database, GeometryRow
 
-cwd = Path(__file__).parent
+cwd = Path.cwd()
 
 db = Database(cwd / "03-dihedral-scan.db")
 session = db.session()
 
-geo = GeometryRow.from_xyz_file(cwd / "h2o2.xyz", charge=0, spin=0)
+geo = GeometryRow.from_xyz_file(cwd / "data" / "h2o2.xyz", charge=0, spin=0)
 ```
 
 Set up a scan of the H-O-O-H dihedral in hydrogen peroxide, from 180° (trans) to 0° (cis) in steps of 10°.

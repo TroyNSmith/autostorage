@@ -8,7 +8,8 @@ guide-section: "User Guide"
 `autostorage.opi` connects the database to the ORCA Python interface (OPI): it turns a geometry into an OPI structure, and the output of a finished job into rows.
 It needs the `opi` extra (`pip install "autostorage[opi]"`), and running jobs needs ORCA 7, which is installed separately.
 
-```python
+```{python}
+#| eval: false
 from pathlib import Path
 
 from opi.core import Calculator

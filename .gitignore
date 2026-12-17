@@ -38,6 +38,8 @@ _great_docs_build/
 .great-docs-build/
 .great-docs-cache/
 .great-docs/
+# Quarto's cache of executed cells, which Great Docs copies back after a build
+/_freeze/
 
 # Scratch
 .scratch/
@@ -59,3 +61,5 @@ uv.lock
 !/examples/*/**/*_MEP_trj.xyz
 !/examples/*/**/*_IRC_[BF]_trj.xyz
 /examples/*/**/*.goat.*
+# Input geometries of the examples (a folder, as the docs build copies only folders)
+!/examples/data/*.xyz

@@ -61,7 +61,7 @@ from autostorage import (
     StationaryPointRow,
 )
 
-cwd = Path(__file__).parent
+cwd = Path.cwd()
 
 db_path = cwd / "08-custom-identity.db"
 db_path.unlink(missing_ok=True)  # start over
@@ -73,7 +73,7 @@ Store four minima: the anti conformer, the gauche one at two levels of theory, a
 
 ```{python}
 anti, gauche, gauche_hf = autogeom.from_xyz_trajectory_file(
-    cwd / "butane-conformers.xyz", charge=0, spin=0
+    cwd / "data" / "butane-conformers.xyz", charge=0, spin=0
 )
 mirror = gauche.model_copy(update={"coordinates": gauche.coordinates * [-1, 1, 1]})
 

@@ -16,12 +16,12 @@ from opi.core import Calculator
 from autostorage import Database, GeometryRow
 from autostorage.opi import output, structure
 
-cwd = Path(__file__).parent
+cwd = Path.cwd()
 
 db = Database(cwd / "02-opt-freq.db")
 session = db.session()
 
-geo = GeometryRow.from_xyz_file(cwd / "h2o.xyz", charge=0, spin=0)
+geo = GeometryRow.from_xyz_file(cwd / "data" / "h2o.xyz", charge=0, spin=0)
 
 # Resources for ORCA, which can use more memory than it is told: give it 3/4 of the allocation
 NCORES = 1  # more cores don't speed up a job this small

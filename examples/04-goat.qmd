@@ -11,14 +11,14 @@ from pathlib import Path
 
 from autostorage import Database, GeometryRow
 
-cwd = Path(__file__).parent
+cwd = Path.cwd()
 
 db_path = cwd / "04-goat.db"
 db_path.unlink(missing_ok=True)  # start over
 db = Database(db_path)
 session = db.session()
 
-geo = GeometryRow.from_xyz_file(cwd / "butane.xyz", charge=0, spin=0)
+geo = GeometryRow.from_xyz_file(cwd / "data" / "butane.xyz", charge=0, spin=0)
 ```
 
 Search for the conformers of butane with GFN2-xTB.
