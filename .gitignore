@@ -38,6 +38,7 @@ _great_docs_build/
 .great-docs-build/
 .great-docs-cache/
 .great-docs/
+
 # Quarto's cache of executed cells, which Great Docs copies back after a build
 /_freeze/
 
