@@ -117,13 +117,22 @@ with db.session() as new_session:
 
     # The HF/STO-3G minimum of water from the literature (Hehre, Radom, Schleyer and
     # Pople, "Ab Initio Molecular Orbital Theory", 1986)
+    REFERENCE_ENERGY = -74.96590  # Hartree
+    REFERENCE_DISTANCE = 0.989  # Angstrom
+    REFERENCE_ANGLE = 100.0  # degrees
     energy_tolerance = 1e-5  # Hartree; the digits of the reference value
     distance_tolerance = 2e-3  # Angstrom; the digits, and the optimizer's convergence
     angle_tolerance = 0.2  # degrees; the same
-    energy = properties(final, stored_opt)["energy"]
-    assert np.isclose(energy, -74.96590, rtol=0, atol=energy_tolerance)
-    assert np.isclose(distance(final, [0, 1]), 0.989, rtol=0, atol=distance_tolerance)
-    assert np.isclose(angle(final, [1, 0, 2], degrees=True), 100.0, rtol=0, atol=angle_tolerance)
+    energy = float(properties(final, stored_opt)["energy"])
+    oh_distance = distance(final, [0, 1])
+    hoh_angle = angle(final, [1, 0, 2], degrees=True)
+    print(f"{'':<16}{'stored':>10}{'literature':>12}")
+    print(f"{'Energy (Eh)':<16}{energy:>10.5f}{REFERENCE_ENERGY:>12.5f}")
+    print(f"{'O-H (Å)':<16}{oh_distance:>10.3f}{REFERENCE_DISTANCE:>12.3f}")
+    print(f"{'H-O-H (deg)':<16}{hoh_angle:>10.1f}{REFERENCE_ANGLE:>12.1f}")
+    assert np.isclose(energy, REFERENCE_ENERGY, rtol=0, atol=energy_tolerance)
+    assert np.isclose(oh_distance, REFERENCE_DISTANCE, rtol=0, atol=distance_tolerance)
+    assert np.isclose(hoh_angle, REFERENCE_ANGLE, rtol=0, atol=angle_tolerance)
 
     # The Hessian belongs to the same geometry row, and shows a minimum
     (link,) = stored_freq.geometry_links
