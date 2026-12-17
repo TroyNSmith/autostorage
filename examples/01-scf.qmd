@@ -10,12 +10,12 @@ from pathlib import Path
 
 from autostorage import Database, GeometryRow
 
-cwd = Path(__file__).parent
+cwd = Path.cwd()
 
 db = Database(cwd / "01-scf.db")
 session = db.session()
 
-geo = GeometryRow.from_xyz_file(cwd / "h2o.xyz", charge=0, spin=0)
+geo = GeometryRow.from_xyz_file(cwd / "data" / "h2o.xyz", charge=0, spin=0)
 ```
 
 Set up the job with OPI.

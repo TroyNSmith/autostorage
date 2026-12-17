@@ -10,14 +10,14 @@ from pathlib import Path
 
 from autostorage import Database, GeometryRow
 
-cwd = Path(__file__).parent
+cwd = Path.cwd()
 
 db_path = cwd / "05-opt-ts.db"
 db_path.unlink(missing_ok=True)  # start over
 db = Database(db_path)
 session = db.session()
 
-guess = GeometryRow.from_xyz_file(cwd / "hcn-hnc-guess.xyz", charge=0, spin=0)
+guess = GeometryRow.from_xyz_file(cwd / "data" / "hcn-hnc-guess.xyz", charge=0, spin=0)
 ```
 
 Optimize the saddle point between HCN and HNC, and compute its Hessian in the same job.
@@ -72,7 +72,9 @@ import protomol
 from autostorage import GraphAssignmentRow
 
 hcn, hnc = (
-    protomol.from_geometry(GeometryRow.from_xyz_file(cwd / name, charge=0, spin=0))
+    protomol.from_geometry(
+        GeometryRow.from_xyz_file(cwd / "data" / name, charge=0, spin=0)
+    )
     for name in ("hcn.xyz", "hnc.xyz")
 )
 reaction = protomol.reaction_graph(hcn, hnc)

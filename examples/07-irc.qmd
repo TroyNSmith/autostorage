@@ -11,14 +11,14 @@ from pathlib import Path
 
 from autostorage import Database, GeometryRow
 
-cwd = Path(__file__).parent
+cwd = Path.cwd()
 
 db_path = cwd / "07-irc.db"
 db_path.unlink(missing_ok=True)  # start over
 db = Database(db_path)
 session = db.session()
 
-guess = GeometryRow.from_xyz_file(cwd / "hcn-hnc-guess.xyz", charge=0, spin=0)
+guess = GeometryRow.from_xyz_file(cwd / "data" / "hcn-hnc-guess.xyz", charge=0, spin=0)
 ```
 
 The example runs four ORCA jobs at one level of theory.
@@ -124,6 +124,7 @@ for side in ("F", "B"):  # forward and backward
 Optimize the minimum at each end.
 
 ```{python}
+#| warning: false
 minima = [
     optimize(end, f"minimum-{i}", "opt", order=0) for i, end in enumerate(ends, start=1)
 ]

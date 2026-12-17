@@ -11,15 +11,15 @@ from pathlib import Path
 
 from autostorage import Database, GeometryRow
 
-cwd = Path(__file__).parent
+cwd = Path.cwd()
 
 db_path = cwd / "06-neb.db"
 db_path.unlink(missing_ok=True)  # start over
 db = Database(db_path)
 session = db.session()
 
-hcn = GeometryRow.from_xyz_file(cwd / "hcn.xyz", charge=0, spin=0)
-hnc = GeometryRow.from_xyz_file(cwd / "hnc.xyz", charge=0, spin=0)
+hcn = GeometryRow.from_xyz_file(cwd / "data" / "hcn.xyz", charge=0, spin=0)
+hnc = GeometryRow.from_xyz_file(cwd / "data" / "hnc.xyz", charge=0, spin=0)
 ```
 
 Find the path from HCN to HNC, with a climbing image (NEB-CI) that moves to its highest point.

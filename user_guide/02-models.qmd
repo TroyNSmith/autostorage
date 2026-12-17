@@ -79,7 +79,35 @@ Models for grouping calculation models, as identities group stationary points (s
 
 A trajectory's geometries are placed on a grid by their integer `index`. To record what a dimension means physically, such as the dihedral angle of a relaxed scan, give the trajectory a `TrajectoryAxisRow` for that dimension:
 
-```python
+```{python}
+#| include: false
+import numpy as np
+
+from autostorage import Database, GeometryRow
+
+db = Database(":memory:")
+session = db.session()
+
+
+def h2o2(angle):
+    """H2O2, with the last H turned by an angle (in degrees) about the O-O bond."""
+    angle = np.radians(angle)
+    rotation = np.array(
+        [[np.cos(angle), 0, np.sin(angle)], [0, 1, 0], [-np.sin(angle), 0, np.cos(angle)]]
+    )
+    coordinates = np.array(
+        [[0.95, -0.17, 0], [0, 0, 0], [0, 1.45, 0], [-0.401487, 1.62, 0.860992]]
+    )
+    coordinates[3] = rotation @ coordinates[3]
+    return GeometryRow(
+        symbols=["H", "O", "O", "H"], coordinates=coordinates, charge=0, spin=0
+    )
+
+
+scan_geometries = [h2o2(angle) for angle in range(0, 360, 60)]
+```
+
+```{python}
 from autostorage import AxisKind, GeometryTrajectoryLink, TrajectoryAxisRow, TrajectoryRow
 
 scan = TrajectoryRow()
@@ -93,8 +121,8 @@ for i, geo in enumerate(scan_geometries):
 session.add(scan)
 session.commit()
 
-scan.values_along(0)                  # dihedrals in degrees, in index order
-scan.values_along(0, units="radian")
+print(scan.values_along(0))  # dihedrals in degrees, in index order
+print(scan.values_along(0, units="radian"))
 ```
 
 On flush, each link's `values` (one per dimension, aligned with `index`) are filled in:

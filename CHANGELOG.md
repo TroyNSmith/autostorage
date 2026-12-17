@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+### Added
+- The examples are on the documentation site, with their output.
+
+### Fixed
+- The code of the user guide runs, and the tests run it, as they run the examples. The example under "Assigned graphs" was missing the stationary point's calculation.
 
 ## [0.0.29] - 2026-12-16
 ### Added

@@ -33,7 +33,7 @@ If an algorithm fails for a geometry (for example, InChI for a metal complex), a
 
 Look stationary points up by identity with `query.stationary_points` (see [Queries](07-queries.qmd)):
 
-```python
+```{python}
 from autostorage import Database, query, rdkit_inchi
 
 with Database(":memory:") as db, db.session() as session:
@@ -61,7 +61,7 @@ The same mechanism lets a conformer algorithm compare a new geometry only agains
 
 Register an algorithm before opening the `Database`, which mirrors the registry into its `identity_algorithm` table:
 
-```python
+```{python}
 import uuid
 from collections.abc import Mapping
 
@@ -128,7 +128,7 @@ A reaction graph on a minimum (`order == 0`) raises a `ValueError` on flush, whe
 
 An algorithm that reads the graph is registered with `uses_graph=True`:
 
-```python
+```{python}
 import protomol
 
 def canonical_graph_identity_fn(
@@ -150,15 +150,27 @@ canonical_graph = IdentityAlgorithmRegistry.register(
 
 Assign the graph with a `GraphAssignmentRow`, added to the session like any other row:
 
-```python
+```{python}
 import protomol
 
-from autostorage import GeometryRow, GraphAssignmentRow, StationaryPointRow
+from autostorage import (
+    CalculationRow,
+    GeometryRow,
+    GraphAssignmentRow,
+    ModelRow,
+    StationaryPointRow,
+)
 
 gra = protomol.examples.species()
 geo = GeometryRow(**protomol.embed(gra).model_dump())
-stp = StationaryPointRow(geometry=geo, order=0)
-session.add(GraphAssignmentRow(stationary=stp, graph=gra))
+model = ModelRow(program="orca", method="hf", basis="sto-3g")
+calc = CalculationRow(model=model, calc_type="optimization")
+stp = StationaryPointRow(geometry=geo, calculation=calc, order=0)
+
+with Database(":memory:") as db, db.session() as session:
+    session.add(GraphAssignmentRow(stationary=stp, graph=gra))
+    session.commit()
+    print(stp.graph == gra)
 ```
 
 For a saddle point, `protomol.reaction_graph` builds the graph from those of the reactant and the product.

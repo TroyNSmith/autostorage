@@ -45,6 +45,9 @@ After changing a job in an example, run it again and prepare its files for the c
 
 An example should check that `output.find_calculation` finds its stored jobs, so that it fails if the files are out of date.
 
+The docs build runs the cells of the examples and of the user guide (`user_guide/*.qmd`), with the page's folder as the working directory (`Path.cwd()`; `__file__` isn't set), and the tests run them in the same way.
+Write a code block as a `{python}` cell, and mark one that can't run, such as one that needs ORCA or a path of yours, with `#| eval: false`.
+
 ### Developing against a local autogeom
 
 To test changes to autogeom before they are released, put the autogeom repository next to this one and run:

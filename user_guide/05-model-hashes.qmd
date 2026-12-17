@@ -42,7 +42,7 @@ Models stored before this feature, or before an algorithm was registered, get no
 
 Pass an in-memory model as the `level` of a query to find calculations with the same `exact_hash`:
 
-```python
+```{python}
 from autostorage import Database, Model, minimal_hash, query
 
 model = Model(program="orca", method="B3LYP", basis="6-31G*")
@@ -63,7 +63,7 @@ See [Queries](07-queries.qmd) for the other filters.
 Register an algorithm before opening the `Database`, which mirrors the registry into its `model_hash_algorithm` table.
 The foreign key is enforced, so a model hashed by an unseeded algorithm fails on flush.
 
-```python
+```{python}
 import hashlib
 
 from autostorage import Database, ModelHashAlgorithmRegistry, ModelHashKind
